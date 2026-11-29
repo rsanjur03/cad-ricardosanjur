@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.vscode/
+*.local
+.DS_Store
+public/assets/mtext-renderer-worker.js
+public/assets/libredwg-parser-worker.js
+public/assets/libredwg-web.wasm
