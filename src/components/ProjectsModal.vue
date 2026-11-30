@@ -348,6 +348,12 @@ async function checkCloudStatus() {
   busy.value = false;
   if (st.authenticated && st.r2Configured) {
     await refreshR2List();
+  } else if (st.authReason === 'jwt_aud_mismatch') {
+    cloudMessage.value = '⚠️ Zero Trust respondió, pero el secreto CF_ACCESS_AUD no coincide con el AUD Tag de esta aplicación.';
+  } else if (st.authReason === 'jwt_certs_error') {
+    cloudMessage.value = '⚠️ No se pudieron descargar las llaves públicas de CF_ACCESS_TEAM_DOMAIN. Verifica que sea <tu-equipo>.cloudflareaccess.com.';
+  } else if (st.authReason === 'no_access_headers' && st.r2Configured) {
+    cloudMessage.value = 'ℹ️ R2 está listo, pero esta URL aún no está siendo interceptada por Zero Trust Access (verifica el dominio cad.ricardosanjur.com y el path api/*).';
   }
 }
 

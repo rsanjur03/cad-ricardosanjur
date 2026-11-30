@@ -34,8 +34,26 @@ function decodeJwtPart<T>(b64u: string): T | null {
   }
 }
 
+export interface AccessAuthResult {
+  user: AccessUser | null;
+  reason:
+    | 'ok'
+    | 'no_access_headers'
+    | 'jwt_missing'
+    | 'jwt_expired'
+    | 'jwt_aud_mismatch'
+    | 'jwt_certs_error'
+    | 'jwt_sig_invalid';
+}
+
+function normalizeTeamDomain(raw: string): string {
+  const trimmed = raw.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  if (!trimmed) return '';
+  return trimmed.includes('.') ? trimmed : `${trimmed}.cloudflareaccess.com`;
+}
+
 async function fetchAccessJwks(teamDomain: string): Promise<JwkKey[]> {
-  const cleanDomain = teamDomain.replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  const cleanDomain = normalizeTeamDomain(teamDomain);
   const now = Date.now();
   if (cachedCerts && cachedCerts.domain === cleanDomain && now - cachedCerts.fetchedAt < 30 * 60 * 1000) {
     return cachedCerts.keys;
@@ -52,9 +70,9 @@ async function verifyCloudflareAccessJwt(
   token: string,
   teamDomain: string,
   expectedAud: string
-): Promise<{ email: string } | null> {
+): Promise<{ email: string } | { failReason: AccessAuthResult['reason'] }> {
   const parts = token.split('.');
-  if (parts.length !== 3) return null;
+  if (parts.length !== 3) return { failReason: 'jwt_sig_invalid' };
   const [headerB64, payloadB64, sigB64] = parts;
 
   const header = decodeJwtPart<{ kid?: string; alg?: string }>(headerB64);
@@ -64,17 +82,23 @@ async function verifyCloudflareAccessJwt(
     exp?: number;
     iss?: string;
   }>(payloadB64);
-  if (!header || !payload || !payload.email) return null;
+  if (!header || !payload || !payload.email) return { failReason: 'jwt_sig_invalid' };
 
   const nowSec = Math.floor(Date.now() / 1000);
-  if (payload.exp && payload.exp < nowSec) return null;
+  if (payload.exp && payload.exp < nowSec) return { failReason: 'jwt_expired' };
 
+  const cleanAud = expectedAud.trim();
   const audList = Array.isArray(payload.aud) ? payload.aud : [payload.aud || ''];
-  if (!audList.includes(expectedAud)) return null;
+  if (!audList.includes(cleanAud)) return { failReason: 'jwt_aud_mismatch' };
 
-  const keys = await fetchAccessJwks(teamDomain);
+  let keys: JwkKey[];
+  try {
+    keys = await fetchAccessJwks(teamDomain);
+  } catch {
+    return { failReason: 'jwt_certs_error' };
+  }
   const jwk = keys.find((k) => !header.kid || k.kid === header.kid);
-  if (!jwk) return null;
+  if (!jwk) return { failReason: 'jwt_certs_error' };
 
   const cryptoKey = await crypto.subtle.importKey(
     'jwk',
@@ -92,7 +116,7 @@ async function verifyCloudflareAccessJwt(
     signature,
     signingInput
   );
-  return valid ? { email: payload.email.trim().toLowerCase() } : null;
+  return valid ? { email: payload.email.trim().toLowerCase() } : { failReason: 'jwt_sig_invalid' };
 }
 
 export function sanitizeUserPrefix(email: string): string {
@@ -115,27 +139,34 @@ export function sanitizeProjectId(rawId: string): string | null {
  * - Otherwise reads Cloudflare Access headers injected at the edge (Cf-Access-Jwt-Assertion /
  *   Cf-Access-Authenticated-User-Email) so setup works out of the box immediately.
  */
-export async function getAccessUser(request: Request, env: CfEnv): Promise<AccessUser | null> {
+export async function getAccessAuth(request: Request, env: CfEnv): Promise<AccessAuthResult> {
   const jwt = request.headers.get('Cf-Access-Jwt-Assertion') || '';
   const headerEmail = (request.headers.get('Cf-Access-Authenticated-User-Email') || '').trim().toLowerCase();
 
   // Mode 1: Strict cryptographic RS256 verification (when CF_ACCESS_TEAM_DOMAIN & CF_ACCESS_AUD are configured)
-  if (env.CF_ACCESS_TEAM_DOMAIN && env.CF_ACCESS_AUD) {
-    if (!jwt) return null;
+  if (env.CF_ACCESS_TEAM_DOMAIN?.trim() && env.CF_ACCESS_AUD?.trim()) {
+    if (!jwt) {
+      return { user: null, reason: headerEmail ? 'jwt_missing' : 'no_access_headers' };
+    }
     try {
       const verified = await verifyCloudflareAccessJwt(
         jwt,
         env.CF_ACCESS_TEAM_DOMAIN,
         env.CF_ACCESS_AUD
       );
-      if (!verified) return null;
+      if ('failReason' in verified) {
+        return { user: null, reason: verified.failReason };
+      }
       return {
-        email: verified.email,
-        userPrefix: sanitizeUserPrefix(verified.email),
-        jwtVerified: true
+        user: {
+          email: verified.email,
+          userPrefix: sanitizeUserPrefix(verified.email),
+          jwtVerified: true
+        },
+        reason: 'ok'
       };
     } catch {
-      return null;
+      return { user: null, reason: 'jwt_sig_invalid' };
     }
   }
 
@@ -149,12 +180,20 @@ export async function getAccessUser(request: Request, env: CfEnv): Promise<Acces
     }
   }
 
-  if (!email || !email.includes('@')) return null;
+  if (!email || !email.includes('@')) return { user: null, reason: 'no_access_headers' };
   return {
-    email,
-    userPrefix: sanitizeUserPrefix(email),
-    jwtVerified: false
+    user: {
+      email,
+      userPrefix: sanitizeUserPrefix(email),
+      jwtVerified: false
+    },
+    reason: 'ok'
   };
+}
+
+export async function getAccessUser(request: Request, env: CfEnv): Promise<AccessUser | null> {
+  const res = await getAccessAuth(request, env);
+  return res.user;
 }
 
 export function jsonResponse(data: unknown, status = 200): Response {

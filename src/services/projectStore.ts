@@ -9,6 +9,7 @@ export interface CloudflareAccessStatus {
   authenticated: boolean;
   email: string | null;
   jwtVerified: boolean;
+  authReason?: string;
   r2Configured: boolean;
   loginUrl: string;
   logoutUrl: string;
@@ -88,6 +89,7 @@ export async function fetchCloudflareStatus(): Promise<CloudflareAccessStatus> {
       authenticated: Boolean(data.authenticated),
       email: data.email || null,
       jwtVerified: Boolean(data.jwtVerified),
+      authReason: data.authReason || undefined,
       r2Configured: Boolean(data.r2Configured),
       loginUrl: '/api/login',
       logoutUrl: data.logoutUrl || '/cdn-cgi/access/logout'
