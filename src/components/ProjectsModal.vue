@@ -9,7 +9,7 @@
     @pointerup="onPointerUp"
   >
     <div class="modal-head">
-      <h1 id="projects-dialog-title" class="dialog-h1">☁️ Proyectos y Nube VPS Contabo</h1>
+      <h1 id="projects-dialog-title" class="dialog-h1">☁️ Proyectos · Local y Cloudflare R2</h1>
       <button type="button" class="ts-close" aria-label="Cerrar proyectos" @click="requestClose">✕</button>
     </div>
 
@@ -29,25 +29,40 @@
           :class="{ active: tab === 'cloud' }"
           @click="tab = 'cloud'"
         >
-          ☁️ Nube VPS Contabo {{ cloudCfg.token ? '· Conectado' : '' }}
+          ☁️ Nube Cloudflare R2 {{ isCloudReady ? `(${cloudProjects.length})` : '' }}
+        </button>
+      </div>
+
+      <!-- Barra de nombre del proyecto (compartida) -->
+      <div class="proj-save-bar">
+        <input
+          v-model="saveName"
+          type="text"
+          class="ts-input"
+          placeholder="Nombre del proyecto (ej. Finca_Boquete_2026)"
+          autofocus
+        />
+        <button
+          v-if="tab === 'local'"
+          type="button"
+          class="tbtn tbtn-primary"
+          @click="handleSaveLocal"
+        >
+          💾 Guardar Local
+        </button>
+        <button
+          v-else
+          type="button"
+          class="tbtn tbtn-primary"
+          :disabled="!isCloudReady || busy"
+          @click="handleSaveR2"
+        >
+          ☁️ Guardar en R2
         </button>
       </div>
 
       <!-- TAB LOCAL -->
       <template v-if="tab === 'local'">
-        <div class="proj-save-bar">
-          <input
-            v-model="saveName"
-            type="text"
-            class="ts-input"
-            placeholder="Nombre del proyecto (ej. Finca_Boquete_2026)"
-            autofocus
-          />
-          <button type="button" class="tbtn tbtn-primary" @click="handleSaveLocal">
-            💾 Guardar Local
-          </button>
-        </div>
-
         <div class="ts-toolbar">
           <button type="button" class="tbtn" @click="$emit('export-json', saveName)">
             ⬇️ Exportar .cadpro.json
@@ -96,116 +111,99 @@
         </div>
       </template>
 
-      <!-- TAB NUBE VPS CONTABO -->
+      <!-- TAB NUBE CLOUDFLARE R2 + ZERO TRUST ACCESS -->
       <template v-else>
         <div class="cat-box">
           <div class="cat-box-head">
-            <span class="cat-box-title">Servidor API · VPS Contabo</span>
-            <span class="cat-pill" :class="{ 'cat-pill-ok': Boolean(cloudCfg.token) }">
-              {{ cloudCfg.token ? cloudCfg.email : 'Sin sesión' }}
-            </span>
+            <span class="cat-box-title">Estado Cloudflare Zero Trust + R2</span>
+            <button type="button" class="gact" :disabled="busy" @click="checkCloudStatus">
+              🔄 Verificar
+            </button>
           </div>
 
-          <div class="field-group">
-            <label for="vps-url">URL del Backend (vps-api)</label>
-            <input
-              id="vps-url"
-              v-model="cloudCfg.apiBaseUrl"
-              type="url"
-              class="ts-input"
-              placeholder="https://api.ricardosanjur.com"
-            />
+          <div class="cf-status-grid">
+            <div class="cf-status-item">
+              <span class="anati-lbl">Identidad (Zero Trust Access)</span>
+              <span class="cf-badge" :class="cfStatus.authenticated ? 'ok' : 'warn'">
+                {{ cfStatus.authenticated ? `✅ ${cfStatus.email}` : '⚠️ Sin sesión Zero Trust' }}
+              </span>
+            </div>
+            <div class="cf-status-item">
+              <span class="anati-lbl">Almacenamiento (R2 Binding)</span>
+              <span class="cf-badge" :class="cfStatus.r2Configured ? 'ok' : 'warn'">
+                {{ cfStatus.r2Configured ? '✅ PROJECTS_BUCKET listo' : '⚠️ Falta PROJECTS_BUCKET' }}
+              </span>
+            </div>
           </div>
 
-          <template v-if="!cloudCfg.token">
-            <div class="field-grid-2">
-              <div class="field-group">
-                <label for="vps-email">Correo</label>
-                <input
-                  id="vps-email"
-                  v-model="cloudCfg.email"
-                  type="email"
-                  class="ts-input"
-                  placeholder="topografo@ricardosanjur.com"
-                />
-              </div>
-              <div class="field-group">
-                <label for="vps-pass">Contraseña</label>
-                <input
-                  id="vps-pass"
-                  v-model="password"
-                  type="password"
-                  class="ts-input"
-                  placeholder="••••••••"
-                />
-              </div>
-            </div>
-            <div class="ts-toolbar">
-              <button
-                type="button"
-                class="tbtn tbtn-primary"
-                :disabled="busy"
-                @click="doCloudAuth('login')"
-              >
-                🔑 Iniciar Sesión
-              </button>
-              <button
-                type="button"
-                class="tbtn"
-                :disabled="busy"
-                @click="doCloudAuth('register')"
-              >
-                ✨ Crear Cuenta
-              </button>
-            </div>
-          </template>
+          <div v-if="isCloudReady" class="ts-toolbar">
+            <button type="button" class="tbtn" :disabled="busy" @click="refreshR2List">
+              🔄 Actualizar Lista R2
+            </button>
+            <a :href="cfStatus.logoutUrl" class="tbtn gact-danger cf-logout-link">
+              Cerrar Sesión Zero Trust
+            </a>
+          </div>
 
-          <template v-else>
-            <div class="ts-toolbar">
-              <button
-                type="button"
-                class="tbtn tbtn-primary"
-                :disabled="busy"
-                @click="handlePushToCloud"
-              >
-                ☁️ Subir "{{ saveName || currentProjectName }}"
-              </button>
-              <button type="button" class="tbtn" :disabled="busy" @click="refreshCloud">
-                🔄 Sincronizar
-              </button>
-              <button type="button" class="tbtn gact-danger" @click="logoutCloud">
-                Salir
-              </button>
-            </div>
-          </template>
-
-          <div v-if="cloudStatus" class="cloud-status">{{ cloudStatus }}</div>
+          <div v-if="cloudMessage" class="cloud-status">{{ cloudMessage }}</div>
         </div>
 
-        <div v-if="cloudProjects.length > 0" class="proj-list">
-          <div v-for="proj in cloudProjects" :key="proj.id" class="proj-card">
-            <div class="proj-info">
-              <div class="proj-name">☁️ {{ proj.name }}</div>
-              <div class="proj-meta mono">
-                {{ proj.pointCount }} pts · UTM {{ proj.utmZone }}N · {{ formatDate(proj.updatedAt) }}
+        <!-- Lista de proyectos en Cloudflare R2 -->
+        <template v-if="isCloudReady">
+          <div v-if="cloudProjects.length === 0" class="ts-empty">
+            <p>Tu bucket Cloudflare R2 todavía no tiene proyectos guardados.</p>
+            <p class="ts-empty-sub">
+              Pulsa <strong>☁️ Guardar en R2</strong> arriba para respaldar este levantamiento en tu cuenta <strong>{{ cfStatus.email }}</strong>.
+            </p>
+          </div>
+
+          <div v-else class="proj-list">
+            <div v-for="proj in cloudProjects" :key="proj.id" class="proj-card">
+              <div class="proj-info">
+                <div class="proj-name">☁️ {{ proj.name }}</div>
+                <div class="proj-meta mono">
+                  {{ proj.pointCount }} pts · UTM {{ proj.utmZone }}N
+                  <span v-if="proj.sizeBytes">· {{ (proj.sizeBytes / 1024).toFixed(1) }} KB</span>
+                  · {{ formatDate(proj.updatedAt) }}
+                </div>
+              </div>
+              <div class="proj-actions">
+                <button
+                  type="button"
+                  class="tbtn tbtn-primary tbtn-xs"
+                  :disabled="busy"
+                  @click="handleOpenR2Project(proj)"
+                >
+                  Abrir
+                </button>
+                <button
+                  type="button"
+                  class="gact gact-danger"
+                  :disabled="busy"
+                  title="Eliminar de Cloudflare R2"
+                  @click="handleDeleteR2(proj.id)"
+                >
+                  🗑️
+                </button>
               </div>
             </div>
-            <div class="proj-actions">
-              <button type="button" class="tbtn tbtn-primary tbtn-xs" @click="loadRecord(proj)">
-                Abrir
-              </button>
-              <button
-                type="button"
-                class="gact gact-danger"
-                @click="handleDeleteCloud(proj.id)"
-              >
-                🗑️
-              </button>
-            </div>
           </div>
-        </div>
-        <div v-else class="ts-hint">
-          Incluye backend listo para Docker en <code>vps-api/</code> (Node + SQLite + JWT). Despliégalo en tu VPS Contabo bajo <code>api.ricardosanjur.com</code> para sincronizar proyectos entre campo y oficina.
+        </template>
+
+        <!-- Guía rápida de activación en Cloudflare Dashboard (cuando corre en localhost o falta binding/Access) -->
+        <div v-else class="cf-setup-box">
+          <div class="cf-setup-title">Activación en Cloudflare (2 pasos, $0 Free Tier)</div>
+          <ol class="cf-setup-steps">
+            <li>
+              <strong>Bucket R2</strong>: En Cloudflare Dashboard → <em>R2 Object Storage</em> → crea el bucket <code>cad-ricardosanjur-projects</code>. Luego ve a tu proyecto Pages → <em>Settings → Bindings → Add → R2 bucket</em> con nombre de variable <code>PROJECTS_BUCKET</code>.
+            </li>
+            <li>
+              <strong>Usuarios Zero Trust</strong>: En <em>Zero Trust → Access → Applications → Add an application → Self-hosted</em>, protege <code>cad.ricardosanjur.com</code> (o solo la ruta <code>/api/*</code>) con los correos autorizados (hasta 50 usuarios gratis con OTP o Google).
+            </li>
+          </ol>
+          <div class="cf-setup-note">
+            Opcional: para verificación criptográfica RS256 estricta del JWT, agrega las variables de entorno <code>CF_ACCESS_TEAM_DOMAIN</code> y <code>CF_ACCESS_AUD</code> en Pages.
+          </div>
         </div>
       </template>
     </div>
@@ -217,15 +215,16 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import type { SavedProjectRecord } from '@/types/survey';
 import {
-  cloudAuth,
-  deleteCloudProject,
-  listCloudProjects,
-  loadCloudConfig,
-  pushCloudProject,
-  saveCloudConfig
+  deleteR2Project,
+  fetchCloudflareStatus,
+  listR2Projects,
+  loadR2Project,
+  saveR2Project,
+  type CloudProjectSummary,
+  type CloudflareAccessStatus
 } from '@/services/projectStore';
 
 const props = defineProps<{
@@ -248,12 +247,20 @@ const dialogEl = ref<HTMLDialogElement | null>(null);
 const jsonFileInput = ref<HTMLInputElement | null>(null);
 const tab = ref<'local' | 'cloud'>('local');
 const saveName = ref('');
-const password = ref('');
 const busy = ref(false);
-const cloudStatus = ref('');
-const cloudProjects = ref<SavedProjectRecord[]>([]);
-const cloudCfg = reactive(loadCloudConfig());
+const cloudMessage = ref('');
+const cloudProjects = ref<CloudProjectSummary[]>([]);
+const cfStatus = reactive<CloudflareAccessStatus>({
+  available: false,
+  authenticated: false,
+  email: null,
+  jwtVerified: false,
+  r2Configured: false,
+  logoutUrl: '/cdn-cgi/access/logout'
+});
 let pressedOutside = false;
+
+const isCloudReady = computed(() => cfStatus.authenticated && cfStatus.r2Configured);
 
 watch(
   () => props.open,
@@ -262,9 +269,9 @@ watch(
     if (!el) return;
     if (isOpen) {
       saveName.value = props.currentProjectName;
-      cloudStatus.value = '';
+      cloudMessage.value = '';
       if (!el.open) el.showModal();
-      if (cloudCfg.token) refreshCloud();
+      checkCloudStatus();
     } else if (el.open) {
       el.close();
     }
@@ -308,69 +315,69 @@ function onJsonFileSelected(ev: Event) {
   }
 }
 
-async function doCloudAuth(mode: 'login' | 'register') {
-  if (!cloudCfg.email.trim() || !password.value) {
-    cloudStatus.value = '⚠️ Ingresa tu correo y contraseña.';
-    return;
-  }
+async function checkCloudStatus() {
   busy.value = true;
-  cloudStatus.value = 'Conectando con VPS Contabo...';
-  const res = await cloudAuth(cloudCfg.apiBaseUrl, mode, cloudCfg.email.trim(), password.value);
+  const st = await fetchCloudflareStatus();
+  Object.assign(cfStatus, st);
   busy.value = false;
-  if (!res.ok) {
-    cloudStatus.value = `⚠️ ${res.error}`;
-    return;
+  if (st.authenticated && st.r2Configured) {
+    await refreshR2List();
   }
-  cloudCfg.token = res.token;
-  cloudCfg.email = res.email;
-  password.value = '';
-  saveCloudConfig(cloudCfg);
-  cloudStatus.value = `✅ Sesión iniciada como ${res.email}.`;
-  await refreshCloud();
 }
 
-async function refreshCloud() {
-  if (!cloudCfg.token) return;
+async function refreshR2List() {
+  if (!isCloudReady.value) return;
   busy.value = true;
-  const res = await listCloudProjects(cloudCfg);
+  const res = await listR2Projects();
   busy.value = false;
   if (!res.ok) {
-    cloudStatus.value = `⚠️ ${res.error}`;
+    cloudMessage.value = `⚠️ ${res.error}`;
     return;
   }
   cloudProjects.value = res.projects;
-  cloudStatus.value = `☁️ ${res.projects.length} proyectos sincronizados desde ${cloudCfg.apiBaseUrl}.`;
+  cloudMessage.value = `☁️ ${res.projects.length} proyectos sincronizados en R2 (${cfStatus.email}).`;
 }
 
-async function handlePushToCloud() {
+async function handleSaveR2() {
+  if (!isCloudReady.value) return;
   busy.value = true;
-  const rec = props.buildCurrentRecord(saveName.value.trim() || props.currentProjectName);
-  const res = await pushCloudProject(cloudCfg, rec);
+  const cleanName = saveName.value.trim() || props.currentProjectName || 'Proyecto_CAD';
+  const rec = props.buildCurrentRecord(cleanName);
+  // Reuse existing cloud project ID if a project with same name already exists in R2
+  const match = cloudProjects.value.find((p) => p.name.toLowerCase() === cleanName.toLowerCase());
+  if (match) rec.id = match.id;
+  const res = await saveR2Project(rec);
   busy.value = false;
   if (!res.ok) {
-    cloudStatus.value = `⚠️ ${res.error}`;
+    cloudMessage.value = `⚠️ ${res.error}`;
     return;
   }
-  cloudStatus.value = `✅ "${rec.name}" guardado en la nube Contabo.`;
-  await refreshCloud();
+  cloudMessage.value = `✅ "${cleanName}" guardado en Cloudflare R2.`;
+  await refreshR2List();
 }
 
-async function handleDeleteCloud(id: string) {
+async function handleOpenR2Project(summary: CloudProjectSummary) {
   busy.value = true;
-  const res = await deleteCloudProject(cloudCfg, id);
+  cloudMessage.value = `Descargando "${summary.name}" desde Cloudflare R2...`;
+  const res = await loadR2Project(summary.id);
   busy.value = false;
   if (!res.ok) {
-    cloudStatus.value = `⚠️ ${res.error || 'Error eliminando'}`;
+    cloudMessage.value = `⚠️ ${res.error}`;
     return;
   }
-  await refreshCloud();
+  loadRecord(res.project);
 }
 
-function logoutCloud() {
-  cloudCfg.token = '';
-  cloudProjects.value = [];
-  saveCloudConfig(cloudCfg);
-  cloudStatus.value = 'Sesión cerrada.';
+async function handleDeleteR2(id: string) {
+  busy.value = true;
+  const res = await deleteR2Project(id);
+  busy.value = false;
+  if (!res.ok) {
+    cloudMessage.value = `⚠️ ${res.error || 'Error eliminando en R2'}`;
+    return;
+  }
+  cloudMessage.value = '🗑️ Proyecto eliminado de Cloudflare R2.';
+  await refreshR2List();
 }
 
 function requestClose() {

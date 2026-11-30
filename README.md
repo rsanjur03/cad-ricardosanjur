@@ -28,7 +28,7 @@ Editor CAD Web avanzado de topografía estilo **AutoCAD Civil 3D**, construido s
       - **Alineamiento Horizontal (`EJE`)**: desde puntos código `EJE*`, cualquier Grupo de Puntos o polilínea CAD seleccionada, con abscisado estándar MOP (`0+000`, `0+020`...) en capas `TOPO_EJE` / `TOPO_EJE_EST`.
       - **Perfil Longitudinal (`PERFIL`)**: muestrea Terreno Natural (TN) sobre la superficie TIN, diseña rasante editable (inicio/fin/% pendiente), muestra gráfico SVG interactivo con zonas de corte/relleno, exporta a CSV (Excel) y dibuja el perfil vectorial completo en el plano CAD y DXF (`TOPO_PERFIL`, `TOPO_PERFIL_TN`, `TOPO_PERFIL_RAS`).
       - **Volúmenes Corte / Relleno (`VOLUMEN`)**: cubicación analítica exacta sobre la superficie TIN para **Plataformas horizontales o inclinadas** con cálculo automático de **Cota de Balance (Corte = Relleno)** y mapa de corte/relleno (`TOPO_VOL_CORTE`, `TOPO_VOL_RELLENO`), además de **Corredor Vial por Secciones Transversales** (Método de Áreas Medias con ancho de calzada y taludes).
-      - **Proyectos Locales y Nube VPS Contabo (`PROYECTOS`)**: guardado múltiple en navegador, exportación/importación `.cadpro.json` y cliente de sincronización con cuentas JWT listo para desplegar en Contabo usando `vps-api/` (Docker + Node 22).
+      - **Proyectos Locales y Nube Cloudflare (`PROYECTOS`)**: guardado múltiple en navegador, exportación/importación `.cadpro.json` y sincronización nativa en la nube mediante **Cloudflare Pages Functions** (`functions/api/`), **Cloudflare Zero Trust Access** (usuarios sin contraseñas) y **Cloudflare R2** (`PROJECTS_BUCKET`, 10 GB gratis). *(También incluye `vps-api/` opcional por si el proyecto escala a un VPS Contabo en el futuro).*
     - **Capas CAD**: vista y encendido/apagado en vivo de todas las capas del DWG/DXF y capas `TOPO_*`.
 - **Comandos de Topografía en la Línea de Comandos CAD**:
   - `IMPORTPTS` (alias `IP`, `IMP`) — Abrir importador CSV/TXT (`PENZD`, `PNEZD`, `ENZ`, `NEZ`, `EN`, `NE`).
@@ -60,19 +60,29 @@ npm run dev
 
 Abre `http://localhost:5175/` en tu navegador. Los workers de MLightCAD (`mtext-renderer-worker.js`, `libredwg-parser-worker.js`, `libredwg-web.wasm`) se copian automáticamente a `public/assets/` mediante `scripts/sync-workers.mjs` en `postinstall`, `predev` y `prebuild`.
 
-## Despliegue en Cloudflare Pages (`cad.ricardosanjur.com`)
+## Despliegue en Cloudflare Pages + Zero Trust + R2 (`cad.ricardosanjur.com`)
 
-1. Conecta el repositorio `rsanjur03/cad-ricardosanjur` en **Cloudflare Pages**.
-2. Configura:
+1. Conecta el repositorio `rsanjur03/cad-ricardosanjur` en **Cloudflare Pages**:
    - **Framework preset**: `Vite`
    - **Build command**: `npm run build`
    - **Build output directory**: `dist`
-   - **Node version** (variable de entorno): `NODE_VERSION = 22`
-3. Asigna el dominio personalizado **`cad.ricardosanjur.com`** en *Custom domains* (Cloudflare crea el CNAME automáticamente).
+   - **Environment variable**: `NODE_VERSION = 22`
+2. Asigna el dominio personalizado **`cad.ricardosanjur.com`** en *Custom domains*.
+3. **Almacenamiento en la nube con Cloudflare R2** (10 GB/mes gratis):
+   - En Cloudflare Dashboard → **R2 Object Storage** → crea el bucket `cad-ricardosanjur-projects`.
+   - En tu proyecto Pages → **Settings → Bindings → Add → R2 bucket**:
+     - **Variable name**: `PROJECTS_BUCKET`
+     - **R2 bucket**: `cad-ricardosanjur-projects`
+   - Haz un redeploy para que las **Pages Functions** (`functions/api/me.ts`, `functions/api/projects/index.ts`, `functions/api/projects/[id].ts`) tomen el binding.
+4. **Usuarios con Cloudflare Zero Trust Access** (hasta 50 usuarios gratis):
+   - En **Zero Trust → Access → Applications → Add an application → Self-hosted**:
+     - **Domain**: `cad.ricardosanjur.com` (puedes proteger todo el sitio o solo el path `/api/*` si quieres dejar el editor público y exigir sesión solo al sincronizar en la nube).
+     - **Policy**: `Allow` → *Emails* (agrega los correos autorizados; pueden iniciar sesión con código OTP al correo o Google).
+   - *(Opcional recomendado para máxima seguridad)*: copia tu **Team Domain** (ej. `ricardosanjur.cloudflareaccess.com`) y el **Application Audience (AUD) Tag** de la app Access y agrégalos como variables de entorno `CF_ACCESS_TEAM_DOMAIN` y `CF_ACCESS_AUD` en Pages → **Settings → Environment variables** para verificación criptográfica RS256 de cada JWT.
 
 ## Hoja de Ruta
 
 - **Fase 1 (Completada)**: Visor/Editor DWG/DXF + UI Civil 3D + Puntos COGO y Grupos de Puntos + Exportación DXF AC1015 + Puente `calculos.ricardosanjur.com`.
 - **Fase 2 (Completada)**: Herramientas Catastrales ANATI en el CAD (`RUMBOS`, `CUADRO`, `LOTE`, `POLIGONO`) + Tab Catastro en Toolspace + Exportación DXF AC1015 de rumbos, cuadro vectorial y lotes.
 - **Fase 3 (Completada)**: Superficies TIN (Delaunay), Curvas de Nivel suavizadas, análisis de pendientes, consulta interactiva `COTA` y exportación DXF 3D (`3DFACE` + `LWPOLYLINE` elevadas).
-- **Fase 4 (Actual — Completada)**: Alineamientos (`EJE`), Perfiles Longitudinales (`PERFIL` SVG + CAD + DXF), Volúmenes Corte/Relleno + Cota de Balance (`VOLUMEN`), Gestor de Proyectos Locales / `.cadpro.json` y Backend Nube VPS Contabo (`vps-api/`).
+- **Fase 4 (Completada)**: Alineamientos (`EJE`), Perfiles Longitudinales (`PERFIL` SVG + CAD + DXF), Volúmenes Corte/Relleno + Cota de Balance (`VOLUMEN`), Gestor de Proyectos Locales / `.cadpro.json` y **Nube Serverless 100% Cloudflare (Pages Functions + Zero Trust Access + R2)**.

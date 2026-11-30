@@ -1,12 +1,24 @@
 import type { SavedProjectRecord } from '@/types/survey';
 
 const LOCAL_PROJECTS_KEY = 'cad.ricardosanjur.projects.v1';
-const CLOUD_CONFIG_KEY = 'cad.ricardosanjur.cloud.v1';
 
-export interface CloudSessionConfig {
-  apiBaseUrl: string;
-  email: string;
-  token: string;
+export interface CloudflareAccessStatus {
+  available: boolean;
+  authenticated: boolean;
+  email: string | null;
+  jwtVerified: boolean;
+  r2Configured: boolean;
+  logoutUrl: string;
+}
+
+export interface CloudProjectSummary {
+  id: string;
+  name: string;
+  updatedAt: string;
+  utmZone: 17 | 18;
+  pointCount: number;
+  sizeBytes?: number;
+  storage: 'cloud';
 }
 
 export function loadLocalProjects(): SavedProjectRecord[] {
@@ -33,116 +45,100 @@ export function deleteLocalProject(id: string): SavedProjectRecord[] {
   return next;
 }
 
-export function loadCloudConfig(): CloudSessionConfig {
+/** Checks Cloudflare Zero Trust Access session & R2 bucket binding via Pages Function /api/me */
+export async function fetchCloudflareStatus(): Promise<CloudflareAccessStatus> {
   try {
-    const raw = localStorage.getItem(CLOUD_CONFIG_KEY);
-    if (!raw) {
-      return { apiBaseUrl: 'https://api.ricardosanjur.com', email: '', token: '' };
+    const res = await fetch('/api/me', { credentials: 'same-origin' });
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      return {
+        available: false,
+        authenticated: false,
+        email: null,
+        jwtVerified: false,
+        r2Configured: false,
+        logoutUrl: '/cdn-cgi/access/logout'
+      };
     }
-    const p = JSON.parse(raw);
+    const data = await res.json();
     return {
-      apiBaseUrl: String(p.apiBaseUrl || 'https://api.ricardosanjur.com').replace(/\/+$/, ''),
-      email: String(p.email || ''),
-      token: String(p.token || '')
+      available: true,
+      authenticated: Boolean(data.authenticated),
+      email: data.email || null,
+      jwtVerified: Boolean(data.jwtVerified),
+      r2Configured: Boolean(data.r2Configured),
+      logoutUrl: data.logoutUrl || '/cdn-cgi/access/logout'
     };
   } catch {
-    return { apiBaseUrl: 'https://api.ricardosanjur.com', email: '', token: '' };
-  }
-}
-
-export function saveCloudConfig(cfg: CloudSessionConfig): void {
-  localStorage.setItem(
-    CLOUD_CONFIG_KEY,
-    JSON.stringify({
-      apiBaseUrl: cfg.apiBaseUrl.trim().replace(/\/+$/, ''),
-      email: cfg.email.trim(),
-      token: cfg.token
-    })
-  );
-}
-
-/** Authenticates against the Contabo VPS CAD Pro Cloud API (`vps-api/`) */
-export async function cloudAuth(
-  apiBaseUrl: string,
-  mode: 'login' | 'register',
-  email: string,
-  password: string
-): Promise<{ ok: true; token: string; email: string } | { ok: false; error: string }> {
-  try {
-    const base = apiBaseUrl.trim().replace(/\/+$/, '');
-    const res = await fetch(`${base}/api/auth/${mode}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      return { ok: false, error: data.error || `Error HTTP ${res.status}` };
-    }
-    return { ok: true, token: data.token, email: data.user?.email || email };
-  } catch {
     return {
-      ok: false,
-      error: 'No se pudo conectar al servidor VPS Contabo. Verifica la URL o sigue trabajando en modo local.'
+      available: false,
+      authenticated: false,
+      email: null,
+      jwtVerified: false,
+      r2Configured: false,
+      logoutUrl: '/cdn-cgi/access/logout'
     };
   }
 }
 
-export async function listCloudProjects(
-  cfg: CloudSessionConfig
-): Promise<{ ok: true; projects: SavedProjectRecord[] } | { ok: false; error: string }> {
-  if (!cfg.token) return { ok: false, error: 'Inicia sesión primero.' };
+export async function listR2Projects(): Promise<
+  { ok: true; projects: CloudProjectSummary[] } | { ok: false; error: string }
+> {
   try {
-    const res = await fetch(`${cfg.apiBaseUrl}/api/projects`, {
-      headers: { Authorization: `Bearer ${cfg.token}` }
-    });
+    const res = await fetch('/api/projects', { credentials: 'same-origin' });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return { ok: false, error: data.error || `Error HTTP ${res.status}` };
-    const list: SavedProjectRecord[] = (data.projects || []).map((p: SavedProjectRecord) => ({
-      ...p,
-      storage: 'cloud'
-    }));
-    return { ok: true, projects: list };
+    return { ok: true, projects: data.projects || [] };
   } catch {
-    return { ok: false, error: 'Servidor VPS no accesible.' };
+    return { ok: false, error: 'No se pudo consultar /api/projects.' };
   }
 }
 
-export async function pushCloudProject(
-  cfg: CloudSessionConfig,
-  record: SavedProjectRecord
+export async function loadR2Project(
+  id: string
 ): Promise<{ ok: true; project: SavedProjectRecord } | { ok: false; error: string }> {
-  if (!cfg.token) return { ok: false, error: 'Inicia sesión primero.' };
   try {
-    const res = await fetch(`${cfg.apiBaseUrl}/api/projects`, {
+    const res = await fetch(`/api/projects/${encodeURIComponent(id)}`, {
+      credentials: 'same-origin'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.project) {
+      return { ok: false, error: data.error || `Error HTTP ${res.status}` };
+    }
+    return { ok: true, project: { ...data.project, storage: 'cloud' } };
+  } catch {
+    return { ok: false, error: 'No se pudo descargar el proyecto desde Cloudflare R2.' };
+  }
+}
+
+export async function saveR2Project(
+  record: SavedProjectRecord
+): Promise<{ ok: true; project: CloudProjectSummary } | { ok: false; error: string }> {
+  try {
+    const res = await fetch('/api/projects', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${cfg.token}`
-      },
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(record)
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return { ok: false, error: data.error || `Error HTTP ${res.status}` };
     return { ok: true, project: { ...data.project, storage: 'cloud' } };
   } catch {
-    return { ok: false, error: 'No se pudo subir el proyecto al VPS.' };
+    return { ok: false, error: 'No se pudo guardar en Cloudflare R2.' };
   }
 }
 
-export async function deleteCloudProject(
-  cfg: CloudSessionConfig,
-  id: string
-): Promise<{ ok: boolean; error?: string }> {
-  if (!cfg.token) return { ok: false, error: 'Inicia sesión primero.' };
+export async function deleteR2Project(id: string): Promise<{ ok: boolean; error?: string }> {
   try {
-    const res = await fetch(`${cfg.apiBaseUrl}/api/projects/${encodeURIComponent(id)}`, {
+    const res = await fetch(`/api/projects/${encodeURIComponent(id)}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${cfg.token}` }
+      credentials: 'same-origin'
     });
-    if (!res.ok) return { ok: false, error: `Error HTTP ${res.status}` };
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: data.error || `Error HTTP ${res.status}` };
     return { ok: true };
   } catch {
-    return { ok: false, error: 'No se pudo eliminar en el VPS.' };
+    return { ok: false, error: 'No se pudo eliminar en Cloudflare R2.' };
   }
 }

@@ -17,7 +17,7 @@
           <span class="rbtn-ic">📂</span>
           <span>DWG</span>
         </button>
-        <button class="rbtn" @click="$emit('open-projects')" title="Proyectos locales, .cadpro.json y Nube VPS Contabo (Comando: PROYECTOS)">
+        <button class="rbtn" @click="$emit('open-projects')" title="Proyectos locales, .cadpro.json y Nube Cloudflare R2 (Comando: PROYECTOS)">
           <span class="rbtn-ic">☁️</span>
           <span>Proy</span>
         </button>
