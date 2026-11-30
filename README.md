@@ -18,6 +18,12 @@ Editor CAD Web avanzado de topografía estilo **AutoCAD Civil 3D**, construido s
       - **Rumbos y Distancias (`RUMBOS`)**: acota automáticamente cada lado del polígono con rumbo DMS (`0"` ANATI o `0.1"`) y distancia en metros siempre legibles (orientación upright) + bloque de área y perímetro en el centroide (`TOPO_RUMBOS_DIST`, `TOPO_AREA_CENTRO`).
       - **Cuadro de Datos de Campo ANATI (`CUADRO`)**: inserta el cuadro vectorial completo (`EST.`, `P.V.`, `RUMBO`, `DIST (m)`, `NORTE (Y)`, `ESTE (X)`, columna opcional `AZIMUT` y resumen de área/perímetro) en `TOPO_CUADRO_DATOS` / `TOPO_CUADRO_TEXTO`, con ubicación automática o **clic interactivo en el CAD**, más copia directa en CSV/Excel.
       - **Loteo y Segregación (`LOTE`)**: divide un polígono en **N lotes de área igual (2–20)** o **segrega un área exacta en `m²` + Resto Libre** a lo largo de cualquier azimut (o paralelo/perpendicular al frente), genera las capas `TOPO_LOTES` / `TOPO_LOTES_LBL`, permite emitir el Cuadro ANATI por lote individual y promocionar los **mojones de corte** a Puntos COGO en 1 clic.
+    - **Superficies TIN y Curvas de Nivel (Fase 3)**:
+      - Triangulación **Delaunay** (Bowyer-Watson con traslado al origen para precisión submilimétrica en UTM) construida desde **Puntos visibles**, **Todos los puntos** o cualquier **Grupo de Puntos** (ej. `Terreno Natural (TN)`).
+      - Filtros estilo Civil 3D: **lado máximo de triángulo** y **recorte al polígono de lindero**.
+      - **Curvas de Nivel Maestras y Secundarias** encadenadas en polilíneas continuas con suavizado opcional Chaikin y etiquetas rotadas de cota (`TOPO_TIN`, `TOPO_CURVAS_MENOR`, `TOPO_CURVAS_MAYOR`, `TOPO_CURVAS_LBL`).
+      - **Análisis 3D y Consulta de Cota (`COTA`)**: área 2D/3D, pendientes media/máxima (`%`), y herramienta interactiva para hacer clic en el CAD e interpolar cota baricéntrica `Z` y pendiente en cualquier punto del terreno (`TOPO_COTAS_INTERP`).
+      - Exportación DXF AC1015 **3D real**: malla TIN como entidades **`3DFACE`** y curvas de nivel como **`LWPOLYLINE` con cota `Z` real (código 38)**.
     - **Capas CAD**: vista y encendido/apagado en vivo de todas las capas del DWG/DXF y capas `TOPO_*`.
 - **Comandos de Topografía en la Línea de Comandos CAD**:
   - `IMPORTPTS` (alias `IP`, `IMP`) — Abrir importador CSV/TXT (`PENZD`, `PNEZD`, `ENZ`, `NEZ`, `EN`, `NE`).
@@ -26,8 +32,11 @@ Editor CAD Web avanzado de topografía estilo **AutoCAD Civil 3D**, construido s
   - `CUADRO` (alias `CD`, `TABLA`, `DATOS`) — Insertar Cuadro de Datos de Campo ANATI en el plano CAD.
   - `LOTE` (alias `LOTES`, `DIVIDIR`, `SEGREGAR`) — Subdividir en lotes iguales o segregar área exacta.
   - `POLIGONO` (alias `POL`, `LINDERO`) — Adoptar la polilínea seleccionada del plano CAD como polígono catastral.
+  - `TIN` (alias `SUPERFICIE`, `SURF`, `DELAUNAY`) — Generar/alternar Superficie TIN Delaunay 3D.
+  - `CURVAS` (alias `CN`, `CONTOURS`, `NIVEL`) — Generar/alternar Curvas de Nivel Maestras y Secundarias.
+  - `COTA` (alias `SPOT`, `ELEV`) — Interpolar cota Z y pendiente `%` haciendo clic sobre la superficie TIN.
   - `ZOOMPTS` (alias `ZP`) — Acercar a los puntos COGO visibles.
-  - `EXPORTDXF` (alias `EXD`) — Exportar puntos visibles, lindero, rumbos, cuadro ANATI y lotes a AutoCAD DXF `AC1015`.
+  - `EXPORTDXF` (alias `EXD`) — Exportar puntos visibles, lindero, rumbos, cuadro ANATI, lotes, TIN `3DFACE` y curvas 3D a AutoCAD DXF `AC1015`.
   - `TOPODEMO` (alias `TD`) — Cargar levantamiento de muestra UTM 17N Chiriquí (36 puntos).
 - **Puente Bidireccional con `calculos.ricardosanjur.com`**:
   - Recibe polígonos y coordenadas vía enlace comprimido `#p=...` al pulsar **⚡ CAD Pro** en `calculos.ricardosanjur.com`.
@@ -55,6 +64,6 @@ Abre `http://localhost:5175/` en tu navegador. Los workers de MLightCAD (`mtext-
 ## Hoja de Ruta
 
 - **Fase 1 (Completada)**: Visor/Editor DWG/DXF + UI Civil 3D + Puntos COGO y Grupos de Puntos + Exportación DXF AC1015 + Puente `calculos.ricardosanjur.com`.
-- **Fase 2 (Actual — Completada)**: Herramientas Catastrales ANATI en el CAD (`RUMBOS`, `CUADRO`, `LOTE`, `POLIGONO`) + Tab Catastro en Toolspace + Exportación DXF AC1015 de rumbos, cuadro vectorial y lotes.
-- **Fase 3**: Superficies TIN (Delaunay) y Curvas de Nivel.
+- **Fase 2 (Completada)**: Herramientas Catastrales ANATI en el CAD (`RUMBOS`, `CUADRO`, `LOTE`, `POLIGONO`) + Tab Catastro en Toolspace + Exportación DXF AC1015 de rumbos, cuadro vectorial y lotes.
+- **Fase 3 (Actual — Completada)**: Superficies TIN (Delaunay), Curvas de Nivel suavizadas, análisis de pendientes, consulta interactiva `COTA` y exportación DXF 3D (`3DFACE` + `LWPOLYLINE` elevadas).
 - **Fase 4**: Alineamientos, Perfiles, Volúmenes y Cuentas/Nube en VPS Contabo.

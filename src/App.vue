@@ -4,6 +4,8 @@
       :toolspace-open="toolspaceOpen"
       :display="display"
       :cadastral="cadastral"
+      :has-surface="Boolean(surface)"
+      :surface-settings="surfaceSettings"
       :utm-zone="utmZone"
       :visible-count="evalResult.visibleCount"
       :total-count="points.length"
@@ -16,6 +18,8 @@
       @toggle-rumbos="handleToggleRumbos"
       @toggle-cuadro="handleToggleCuadro"
       @open-loteo="handleOpenLoteo"
+      @toggle-tin="handleToggleTin"
+      @toggle-curvas="handleToggleCurvas"
       @toggle-toolspace="toolspaceOpen = !toolspaceOpen"
       @cycle-labels="cycleLabels"
       @zoom-points="handleZoomPoints"
@@ -37,6 +41,9 @@
         :display="display"
         :cadastral="cadastral"
         :parcel-metrics="parcelMetrics"
+        :surface="surface"
+        :surface-settings="surfaceSettings"
+        :spot-elevations="spotElevations"
         :has-boundary="Boolean(boundary && boundary.points.length >= 2)"
         :active-file-name="activeFileName"
         :requested-tab="requestedToolspaceTab"
@@ -68,6 +75,11 @@
         @zoom-lot="handleZoomLot"
         @add-cut-points-to-cogo="handleAddCutPointsToCogo"
         @clear-lots="handleClearLots"
+        @build-surface="handleBuildSurface"
+        @clear-surface="handleClearSurface"
+        @update-surface-settings="handleUpdateSurfaceSettings"
+        @pick-spot-elevation="handlePickSpotElevation"
+        @clear-spot-elevations="handleClearSpotElevations"
         @update-text-scale="handleUpdateTextScale"
         @toggle-boundary="handleToggleBoundary"
         @refresh-layers="refreshCadLayers"
@@ -137,6 +149,9 @@ import type {
   LotSubdivisionResult,
   PointGroup,
   PolygonMetrics,
+  SpotElevationMarker,
+  SurfaceModel,
+  SurfaceSettings,
   SurveyDisplayOptions
 } from '@/types/survey';
 import {
@@ -148,6 +163,11 @@ import {
 } from '@/services/pointGroupEngine';
 import { buildChiriquiDemoDataset, nextPointUid } from '@/services/csvParser';
 import { analyzePolygon, buildAnatiTableCsv } from '@/services/cadastralEngine';
+import {
+  buildTinSurface,
+  sampleElevationAt,
+  suggestContourInterval
+} from '@/services/surfaceEngine';
 import { buildSurveyDxf, downloadTextFile } from '@/services/dxfExporter';
 import { decodeProjectFromHash, encodePointsForCalculos } from '@/services/shareBridge';
 import {
@@ -213,6 +233,20 @@ const cadastral = reactive<CadastralState>({
   lotDivision: null
 });
 
+const surface = ref<SurfaceModel | null>(null);
+const spotElevations = ref<SpotElevationMarker[]>([]);
+const surfaceSettings = reactive<SurfaceSettings>({
+  sourceMode: 'visible',
+  showTin: true,
+  showContours: true,
+  showContourLabels: true,
+  smoothContours: true,
+  minorInterval: 0.25,
+  majorEvery: 4,
+  maxEdgeLength: 0,
+  clipToBoundary: false
+});
+
 const evalResult = computed(() => evaluatePointAssignments(points.value, groups.value));
 
 const parcelMetrics = computed<PolygonMetrics | null>(() => {
@@ -260,6 +294,9 @@ function syncToCad(autoZoom = false) {
     display,
     cadastral,
     parcelMetrics: parcelMetrics.value,
+    surface: surface.value,
+    surfaceSettings,
+    spotElevations: spotElevations.value,
     projectName: projectName.value,
     utmZone: utmZone.value,
     autoZoom
@@ -338,6 +375,15 @@ async function onCadViewerReady() {
     },
     onUseSelectedPolyline: () => {
       handleUseSelectedPolyline();
+    },
+    onTin: () => {
+      handleToggleTin();
+    },
+    onCurvas: () => {
+      handleToggleCurvas();
+    },
+    onCota: () => {
+      handlePickSpotElevation();
     }
   });
 
@@ -364,7 +410,7 @@ async function onCadViewerReady() {
   }
 
   refreshCadLayers();
-  notify('CAD Pro listo · Comandos: IMPORTPTS, PTGROUP, TOPODEMO, RUMBOS, CUADRO, LOTE, POLIGONO.', 5000);
+  notify('CAD Pro listo · Comandos: IMPORTPTS, PTGROUP, TOPODEMO, RUMBOS, CUADRO, LOTE, TIN, CURVAS, COTA.', 5200);
 }
 
 function loadSharedBridgePayload(payload: Awaited<ReturnType<typeof decodeProjectFromHash>>) {
@@ -457,6 +503,8 @@ async function handleNewDrawing() {
     cadastral.lotDivision = null;
     cadastral.tableAnchor = null;
     cadastral.tableTarget = 'main';
+    surface.value = null;
+    spotElevations.value = [];
     refreshCadLayers();
     notify('📄 Nuevo plano creado.');
   } catch (err) {
@@ -476,8 +524,164 @@ function handleLoadDemo() {
   cadastral.showLots = false;
   cadastral.tableAnchor = null;
   cadastral.tableTarget = 'main';
+  surface.value = null;
+  spotElevations.value = [];
   syncToCad(true);
-  notify('🗺️ Demo UTM 17N Chiriquí cargada (36 puntos + lindero de 7 mojones). Prueba Rumbos, Cuadro o Loteo.');
+  notify('🗺️ Demo UTM 17N Chiriquí cargada (36 puntos + lindero). Prueba Rumbos, Cuadro, Loteo o TIN/Curvas.');
+}
+
+// ==================== PHASE 3: TIN SURFACE & CONTOURS HANDLERS ====================
+
+function resolveSurfaceSourcePoints(): { pts: CogoPoint[]; label: string } {
+  const mode = surfaceSettings.sourceMode;
+  if (mode === 'all') {
+    return { pts: points.value, label: 'Todos los puntos' };
+  }
+  if (mode === 'visible') {
+    return {
+      pts: evalResult.value.assignments.filter((a) => a.isVisible).map((a) => a.point),
+      label: 'Puntos visibles'
+    };
+  }
+  const grp = groups.value.find((g) => g.id === mode);
+  const matching = evalResult.value.assignments
+    .filter((a) => a.matchedGroupIds.includes(mode))
+    .map((a) => a.point);
+  return { pts: matching, label: grp ? grp.name : 'Grupo' };
+}
+
+function handleBuildSurface(autoSuggestInterval = false) {
+  const { pts, label } = resolveSurfaceSourcePoints();
+  if (pts.length < 3) {
+    notify('⚠️ Se necesitan al menos 3 puntos COGO con cota Z (carga Demo UTM o importa un CSV).');
+    return false;
+  }
+
+  if (autoSuggestInterval) {
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const p of pts) {
+      if (Number.isFinite(p.z)) {
+        if (p.z < minZ) minZ = p.z;
+        if (p.z > maxZ) maxZ = p.z;
+      }
+    }
+    if (Number.isFinite(minZ) && maxZ > minZ) {
+      surfaceSettings.minorInterval = suggestContourInterval(minZ, maxZ);
+    }
+  }
+
+  const res = buildTinSurface({
+    points: pts,
+    name: `TIN_${projectName.value}`,
+    sourceLabel: label,
+    settings: surfaceSettings,
+    boundary: boundary.value
+  });
+
+  if (!res.ok) {
+    notify(`⚠️ ${res.error}`, 4800);
+    return false;
+  }
+
+  surface.value = res.surface;
+  focusToolspaceTab('surface');
+  syncToCad(false);
+  notify(
+    `🔺 Superficie TIN generada: ${res.surface.stats.triangleCount} triángulos · ${res.surface.stats.majorContourCount} curvas maestras y ${res.surface.stats.minorContourCount} secundarias (ΔZ ${(res.surface.stats.maxZ - res.surface.stats.minZ).toFixed(2)} m).`,
+    4800
+  );
+  return true;
+}
+
+function handleToggleTin() {
+  if (!surface.value) {
+    surfaceSettings.showTin = true;
+    surfaceSettings.showContours = true;
+    handleBuildSurface(true);
+    return;
+  }
+  surfaceSettings.showTin = !surfaceSettings.showTin;
+  focusToolspaceTab('surface');
+  syncToCad(false);
+  notify(surfaceSettings.showTin ? '🔺 Malla TIN visible (TOPO_TIN).' : '🔺 Malla TIN ocultada.');
+}
+
+function handleToggleCurvas() {
+  if (!surface.value) {
+    surfaceSettings.showTin = true;
+    surfaceSettings.showContours = true;
+    handleBuildSurface(true);
+    return;
+  }
+  surfaceSettings.showContours = !surfaceSettings.showContours;
+  focusToolspaceTab('surface');
+  syncToCad(false);
+  notify(
+    surfaceSettings.showContours
+      ? '〰️ Curvas de nivel visibles (TOPO_CURVAS_MENOR / MAYOR).'
+      : '〰️ Curvas de nivel ocultadas.'
+  );
+}
+
+function handleUpdateSurfaceSettings(patch: Partial<SurfaceSettings>) {
+  const needsRebuild =
+    patch.sourceMode !== undefined ||
+    patch.minorInterval !== undefined ||
+    patch.majorEvery !== undefined ||
+    patch.smoothContours !== undefined ||
+    patch.maxEdgeLength !== undefined ||
+    patch.clipToBoundary !== undefined;
+
+  Object.assign(surfaceSettings, patch);
+
+  if (surface.value && needsRebuild) {
+    handleBuildSurface(false);
+  } else if (surface.value) {
+    syncToCad(false);
+  }
+}
+
+function handleClearSurface() {
+  surface.value = null;
+  spotElevations.value = [];
+  syncToCad(false);
+  notify('🗑️ Superficie TIN y curvas eliminadas del plano.');
+}
+
+async function handlePickSpotElevation() {
+  if (!surface.value) {
+    const ok = handleBuildSurface(true);
+    if (!ok) return;
+  }
+  notify('🎯 Haz clic sobre cualquier punto dentro de la superficie TIN para interpolar cota Z y pendiente % (Esc para cancelar)...', 6000);
+  const pt = await surveyCad.pickPointOnCanvas('Seleccione punto sobre la superficie TIN para consultar cota Z:');
+  if (!pt || !surface.value) {
+    notify('Consulta de cota cancelada.');
+    return;
+  }
+  const hit = sampleElevationAt(surface.value, pt.e, pt.n);
+  if (!hit) {
+    notify('⚠️ El punto seleccionado está fuera de los triángulos de la superficie TIN.');
+    return;
+  }
+  const marker: SpotElevationMarker = {
+    id: `spot-${Date.now().toString(36)}`,
+    e: pt.e,
+    n: pt.n,
+    z: hit.z,
+    slopePct: hit.slopePct
+  };
+  spotElevations.value = [...spotElevations.value, marker];
+  focusToolspaceTab('surface');
+  syncToCad(false);
+  notify(`🎯 Cota interpolada: Z = ${hit.z.toFixed(3)} m · Pendiente ${hit.slopePct.toFixed(1)}% (E ${pt.e.toFixed(2)}, N ${pt.n.toFixed(2)}).`, 5200);
+}
+
+function handleClearSpotElevations() {
+  spotElevations.value = [];
+  syncToCad(false);
+  notify('🗑️ Cotas interpoladas eliminadas.');
 }
 
 // ==================== PHASE 2: CATASTRO ANATI HANDLERS ====================
@@ -1027,11 +1231,14 @@ function handleToggleCadLayer(name: string, isOn: boolean) {
   if (name === 'TOPO_AREA_CENTRO') cadastral.showAreaLabel = isOn;
   if (name === 'TOPO_CUADRO_DATOS') cadastral.showTable = isOn;
   if (name === 'TOPO_LOTES') cadastral.showLots = isOn;
+  if (name === 'TOPO_TIN') surfaceSettings.showTin = isOn;
+  if (name === 'TOPO_CURVAS_MENOR' || name === 'TOPO_CURVAS_MAYOR') surfaceSettings.showContours = isOn;
+  if (name === 'TOPO_CURVAS_LBL') surfaceSettings.showContourLabels = isOn;
   refreshCadLayers();
 }
 
 function handleExportDxf() {
-  if (points.value.length === 0 && !boundary.value) {
+  if (points.value.length === 0 && !boundary.value && !surface.value) {
     notify('⚠️ Carga puntos COGO o la Demo UTM primero para exportar DXF.');
     return;
   }
@@ -1042,6 +1249,9 @@ function handleExportDxf() {
     display,
     cadastral,
     parcelMetrics: parcelMetrics.value,
+    surface: surface.value,
+    surfaceSettings,
+    spotElevations: spotElevations.value,
     projectName: projectName.value,
     utmZone: utmZone.value,
     onlyVisible: true
@@ -1055,6 +1265,8 @@ function handleExportDxf() {
   if (cadastral.showBearings) extras.push('Rumbos');
   if (cadastral.showTable) extras.push('Cuadro ANATI');
   if (cadastral.showLots && cadastral.lotDivision) extras.push(`${cadastral.lotDivision.lots.length} Lotes`);
+  if (surface.value && surfaceSettings.showTin) extras.push(`${surface.value.stats.triangleCount} 3DFACE TIN`);
+  if (surface.value && surfaceSettings.showContours) extras.push(`${surface.value.contours.length} Curvas 3D`);
   const extraStr = extras.length > 0 ? ` + ${extras.join(', ')}` : '';
   notify(`💾 DXF AC1015 exportado (${evalResult.value.visibleCount} pts${extraStr}).`);
 }

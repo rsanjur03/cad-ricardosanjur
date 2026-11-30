@@ -8,7 +8,7 @@
       <button class="ts-close" @click="$emit('close')" title="Ocultar Toolspace">✕</button>
     </div>
 
-    <div class="ts-tabs ts-tabs-4">
+    <div class="ts-tabs ts-tabs-5">
       <button
         class="ts-tab"
         :class="{ active: activeTab === 'groups' }"
@@ -28,9 +28,19 @@
         :class="{ active: activeTab === 'catastro' }"
         @click="activeTab = 'catastro'"
       >
-        Catastro
+        ANATI
         <span v-if="parcelMetrics && parcelMetrics.legs.length > 0" class="badge badge-anati">
           {{ parcelMetrics.vertices.length }}
+        </span>
+      </button>
+      <button
+        class="ts-tab"
+        :class="{ active: activeTab === 'surface' }"
+        @click="activeTab = 'surface'"
+      >
+        TIN
+        <span v-if="surface" class="badge badge-tin">
+          {{ surface.stats.triangleCount }}
         </span>
       </button>
       <button
@@ -510,7 +520,235 @@
       </template>
     </div>
 
-    <!-- TAB 4: CAPAS CAD (DWG/DXF) -->
+    <!-- TAB 4: SUPERFICIE TIN & CURVAS DE NIVEL (FASE 3) -->
+    <div v-else-if="activeTab === 'surface'" class="ts-body ts-catastro-body">
+      <div class="cat-box">
+        <div class="cat-box-head">
+          <span class="cat-box-title">Superficie TIN (Delaunay)</span>
+          <span v-if="surface" class="cat-pill cat-pill-tin">{{ surface.stats.triangleCount }} triáng.</span>
+        </div>
+
+        <div class="field-group">
+          <label for="tin-source-select">Fuente de Puntos (Civil 3D)</label>
+          <select
+            id="tin-source-select"
+            class="ts-select"
+            :value="surfaceSettings.sourceMode"
+            @change="$emit('update-surface-settings', { sourceMode: ($event.target as HTMLSelectElement).value })"
+          >
+            <option value="visible">Puntos visibles actuales</option>
+            <option value="all">Todos los puntos COGO ({{ points.length }})</option>
+            <option v-for="g in orderedGroups" :key="g.id" :value="g.id">
+              Grupo: {{ g.name }} ({{ matchedCounts[g.id] || 0 }})
+            </option>
+          </select>
+        </div>
+
+        <div class="ts-toolbar">
+          <button
+            class="tbtn tbtn-primary"
+            @click="$emit('build-surface')"
+            title="Calcular triangulación Delaunay y curvas de nivel (Comando: TIN)"
+          >
+            🔺 {{ surface ? 'Recalcular TIN' : 'Generar TIN y Curvas' }}
+          </button>
+          <button
+            v-if="surface"
+            class="tbtn gact-danger"
+            @click="$emit('clear-surface')"
+            title="Eliminar superficie TIN y curvas del plano"
+          >
+            🗑️ Quitar
+          </button>
+        </div>
+      </div>
+
+      <div v-if="!surface" class="ts-empty">
+        <p>No hay una superficie TIN generada.</p>
+        <p class="ts-empty-sub">
+          Carga puntos con cota <strong>Z</strong> (o pulsa <strong>Demo UTM</strong>) y haz clic en <strong>Generar TIN y Curvas</strong>.
+        </p>
+        <button v-if="points.length < 3" class="tbtn tbtn-primary" @click="$emit('load-demo')">
+          🗺️ Cargar Demo Chiriquí (36 pts)
+        </button>
+      </div>
+
+      <template v-else>
+        <!-- Resumen 3D de Superficie -->
+        <div class="tin-metrics-card">
+          <div class="tin-z-range mono">
+            Z: {{ surface.stats.minZ.toFixed(2) }} m → {{ surface.stats.maxZ.toFixed(2) }} m
+            <span class="tin-dz">(Δ {{ (surface.stats.maxZ - surface.stats.minZ).toFixed(2) }} m)</span>
+          </div>
+          <div class="anati-grid">
+            <div class="anati-stat">
+              <span class="anati-lbl">Área 2D / 3D</span>
+              <span class="mono anati-val">{{ formatNumber(surface.stats.area2dM2, 1) }} / {{ formatNumber(surface.stats.area3dM2, 1) }} m²</span>
+            </div>
+            <div class="anati-stat">
+              <span class="anati-lbl">Pendiente Media / Máx</span>
+              <span class="mono anati-val">{{ surface.stats.meanSlopePct.toFixed(1) }}% / {{ surface.stats.maxSlopePct.toFixed(1) }}%</span>
+            </div>
+            <div class="anati-stat">
+              <span class="anati-lbl">Triángulos / Puntos</span>
+              <span class="mono anati-val">{{ surface.stats.triangleCount }} / {{ surface.stats.pointCount }}</span>
+            </div>
+            <div class="anati-stat">
+              <span class="anati-lbl">Curvas Maestras / Sec.</span>
+              <span class="mono anati-val">{{ surface.stats.majorContourCount }} / {{ surface.stats.minorContourCount }}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Capas de Superficie -->
+        <div class="cat-box">
+          <div class="cat-box-head">
+            <span class="cat-box-title">Visualización en CAD</span>
+          </div>
+          <div class="cat-toggles">
+            <label class="ts-check-row">
+              <input
+                type="checkbox"
+                :checked="surfaceSettings.showTin"
+                @change="$emit('update-surface-settings', { showTin: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>🔺 Malla Triangulación (<code class="layer-code">TOPO_TIN</code>)</span>
+            </label>
+            <label class="ts-check-row">
+              <input
+                type="checkbox"
+                :checked="surfaceSettings.showContours"
+                @change="$emit('update-surface-settings', { showContours: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>〰️ Curvas de Nivel (<code class="layer-code">CURVAS</code>)</span>
+            </label>
+            <label class="ts-check-row">
+              <input
+                type="checkbox"
+                :checked="surfaceSettings.showContourLabels"
+                @change="$emit('update-surface-settings', { showContourLabels: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>🏷️ Etiquetas de Cota en Curvas</span>
+            </label>
+            <label class="ts-check-row">
+              <input
+                type="checkbox"
+                :checked="surfaceSettings.smoothContours"
+                @change="$emit('update-surface-settings', { smoothContours: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>✨ Suavizar Curvas (Chaikin)</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Equidistancia y Filtros Civil 3D -->
+        <div class="cat-box">
+          <div class="cat-box-head">
+            <span class="cat-box-title">Curvas y Límites TIN</span>
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field-group">
+              <label for="tin-minor-int">Equidistancia (m)</label>
+              <input
+                id="tin-minor-int"
+                type="number"
+                min="0.05"
+                max="50"
+                step="0.05"
+                class="ts-input"
+                :value="surfaceSettings.minorInterval"
+                @change="$emit('update-surface-settings', { minorInterval: Math.max(0.05, Number(($event.target as HTMLInputElement).value) || 0.25) })"
+              />
+            </div>
+            <div class="field-group">
+              <label for="tin-major-every">Maestra cada</label>
+              <select
+                id="tin-major-every"
+                class="ts-select"
+                :value="surfaceSettings.majorEvery"
+                @change="$emit('update-surface-settings', { majorEvery: Number(($event.target as HTMLSelectElement).value) })"
+              >
+                <option :value="4">4 curvas</option>
+                <option :value="5">5 curvas</option>
+                <option :value="2">2 curvas</option>
+                <option :value="10">10 curvas</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="preset-chips">
+            <button
+              v-for="iv in [0.1, 0.25, 0.5, 1.0, 2.0, 5.0]"
+              :key="iv"
+              type="button"
+              class="chip"
+              :class="{ active: Math.abs(surfaceSettings.minorInterval - iv) < 1e-4 }"
+              @click="$emit('update-surface-settings', { minorInterval: iv })"
+            >
+              {{ iv }}m
+            </button>
+          </div>
+
+          <div class="field-group">
+            <label for="tin-max-edge">Lado máx. triángulo (m, 0 = sin límite)</label>
+            <input
+              id="tin-max-edge"
+              type="number"
+              min="0"
+              max="5000"
+              step="5"
+              class="ts-input"
+              :value="surfaceSettings.maxEdgeLength"
+              @change="$emit('update-surface-settings', { maxEdgeLength: Math.max(0, Number(($event.target as HTMLInputElement).value) || 0) })"
+            />
+          </div>
+
+          <label v-if="hasBoundary" class="ts-check-row">
+            <input
+              type="checkbox"
+              :checked="surfaceSettings.clipToBoundary"
+              @change="$emit('update-surface-settings', { clipToBoundary: ($event.target as HTMLInputElement).checked })"
+            />
+            <span>✂️ Recortar TIN al polígono de lindero</span>
+          </label>
+        </div>
+
+        <!-- Consulta de Cota Interpolada (COTA) -->
+        <div class="cat-box">
+          <div class="cat-box-head">
+            <span class="cat-box-title">Consulta de Cota (COTA)</span>
+            <button
+              v-if="spotElevations.length > 0"
+              class="gact gact-danger"
+              @click="$emit('clear-spot-elevations')"
+              title="Borrar etiquetas de cota consultadas"
+            >
+              Limpiar
+            </button>
+          </div>
+          <button
+            class="tbtn tbtn-accent"
+            @click="$emit('pick-spot-elevation')"
+            title="Haz clic sobre cualquier punto de la superficie TIN en el CAD para interpolar Z y pendiente %"
+          >
+            🎯 Consultar Cota con Clic en CAD
+          </button>
+          <div v-if="spotElevations.length > 0" class="spot-list">
+            <div v-for="sp in spotElevations" :key="sp.id" class="spot-row mono">
+              <span class="spot-z">Z={{ sp.z.toFixed(2) }}m</span>
+              <span class="spot-slope">{{ sp.slopePct.toFixed(1) }}%</span>
+              <span class="spot-en">E {{ sp.e.toFixed(1) }} · N {{ sp.n.toFixed(1) }}</span>
+            </div>
+          </div>
+          <div v-else class="cat-muted">
+            Interpola cota baricéntrica Z y pendiente (%) en cualquier punto del terreno.
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- TAB 5: CAPAS CAD (DWG/DXF) -->
     <div v-else class="ts-body">
       <div class="ts-toolbar">
         <button class="tbtn" @click="$emit('refresh-layers')">🔄 Actualizar Capas</button>
@@ -558,6 +796,9 @@ import type {
   CogoPoint,
   PointGroup,
   PolygonMetrics,
+  SpotElevationMarker,
+  SurfaceModel,
+  SurfaceSettings,
   SurveyDisplayOptions
 } from '@/types/survey';
 import {
@@ -566,7 +807,7 @@ import {
 } from '@/services/pointGroupEngine';
 import { formatNumber } from '@/services/cadastralEngine';
 
-export type ToolspaceTab = 'groups' | 'points' | 'catastro' | 'layers';
+export type ToolspaceTab = 'groups' | 'points' | 'catastro' | 'surface' | 'layers';
 
 const props = defineProps<{
   points: CogoPoint[];
@@ -578,6 +819,9 @@ const props = defineProps<{
   display: SurveyDisplayOptions;
   cadastral: CadastralState;
   parcelMetrics: PolygonMetrics | null;
+  surface: SurfaceModel | null;
+  surfaceSettings: SurfaceSettings;
+  spotElevations: SpotElevationMarker[];
   hasBoundary: boolean;
   activeFileName?: string;
   requestedTab?: ToolspaceTab | null;
@@ -612,6 +856,11 @@ const emit = defineEmits<{
   (e: 'zoom-lot', lotId: string): void;
   (e: 'add-cut-points-to-cogo'): void;
   (e: 'clear-lots'): void;
+  (e: 'build-surface'): void;
+  (e: 'clear-surface'): void;
+  (e: 'update-surface-settings', patch: Partial<SurfaceSettings>): void;
+  (e: 'pick-spot-elevation'): void;
+  (e: 'clear-spot-elevations'): void;
   (e: 'update-text-scale', scale: number): void;
   (e: 'toggle-boundary', show: boolean): void;
   (e: 'refresh-layers'): void;

@@ -51,8 +51,8 @@ body {
   border-bottom: 1px solid var(--cad-border);
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 8px;
+  gap: 5px;
+  padding: 0 6px;
   z-index: 40;
   overflow-x: auto;
   overflow-y: hidden;
@@ -62,18 +62,18 @@ body {
 .ribbon-brand {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
 .brand-logo {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 7px;
   background: linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%);
   color: #fff;
   font-weight: 800;
-  font-size: 13px;
+  font-size: 12.5px;
   letter-spacing: 0.5px;
   display: grid;
   place-items: center;
@@ -87,21 +87,27 @@ body {
 }
 
 .brand-title {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 800;
-  letter-spacing: 0.7px;
+  letter-spacing: 0.6px;
   color: #f8fafc;
 }
 
 .brand-sub {
-  font-size: 10px;
+  font-size: 9.5px;
   color: var(--cad-accent);
   font-weight: 500;
 }
 
+@media (max-width: 1560px) {
+  .brand-sub {
+    display: none;
+  }
+}
+
 .ribbon-divider {
   width: 1px;
-  height: 38px;
+  height: 36px;
   background: var(--cad-border);
   flex-shrink: 0;
 }
@@ -117,7 +123,7 @@ body {
 .ribbon-buttons {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
 }
 
 .ribbon-group-label {
@@ -130,14 +136,14 @@ body {
 .rbtn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   height: 29px;
-  padding: 0 7px;
+  padding: 0 6px;
   border: 1px solid #2d3c56;
   border-radius: 5px;
   background: #1d2738;
   color: #e2e8f0;
-  font-size: 11px;
+  font-size: 10.8px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -1497,4 +1503,89 @@ dialog.native-cad-dialog::backdrop {
   margin-left: auto;
   font-size: 10.5px;
   color: var(--cad-muted);
+}
+
+/* ================= PHASE 3: TIN SURFACE & CONTOURS ================= */
+.ts-tabs-5 {
+  grid-template-columns: repeat(5, 1fr);
+}
+
+.ts-tabs-5 .ts-tab {
+  font-size: 10.5px;
+  gap: 2px;
+  padding: 8px 1px;
+}
+
+.ts-tabs-5 .badge {
+  font-size: 9px;
+  padding: 1px 4px;
+}
+
+.badge-tin {
+  background: rgba(251, 146, 60, 0.24);
+  color: #fdba74;
+}
+
+.cat-pill-tin {
+  background: rgba(251, 146, 60, 0.2);
+  color: #fdba74;
+}
+
+.tin-metrics-card {
+  background: linear-gradient(135deg, rgba(234, 88, 12, 0.18) 0%, rgba(15, 23, 42, 0.92) 100%);
+  border: 1px solid rgba(251, 146, 60, 0.45);
+  border-radius: 7px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.tin-z-range {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #fdba74;
+}
+
+.tin-dz {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #fed7aa;
+  margin-left: 4px;
+}
+
+.spot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.spot-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  background: #0f172a;
+  border: 1px solid #24344e;
+  border-radius: 4px;
+  font-size: 10.5px;
+}
+
+.spot-z {
+  font-weight: 700;
+  color: #2dd4bf;
+}
+
+.spot-slope {
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+.spot-en {
+  margin-left: auto;
+  color: var(--cad-muted);
+  font-size: 9.8px;
 }

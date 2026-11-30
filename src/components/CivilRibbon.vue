@@ -32,7 +32,7 @@
       <div class="ribbon-buttons">
         <button class="rbtn rbtn-primary" @click="$emit('open-import')" title="Importar CSV/TXT (Comando: IMPORTPTS)">
           <span class="rbtn-ic">📍</span>
-          <span>Importar</span>
+          <span>CSV</span>
         </button>
         <button class="rbtn" @click="$emit('new-group')" title="Crear Grupo de Puntos filtrable (Comando: PTGROUP)">
           <span class="rbtn-ic">🗂️</span>
@@ -43,7 +43,7 @@
           <span>Demo UTM</span>
         </button>
       </div>
-      <span class="ribbon-group-label">Topografía · COGO</span>
+      <span class="ribbon-group-label">COGO</span>
     </div>
 
     <div class="ribbon-divider" />
@@ -80,6 +80,33 @@
         </button>
       </div>
       <span class="ribbon-group-label">Catastro ANATI</span>
+    </div>
+
+    <div class="ribbon-divider" />
+
+    <!-- Fase 3: Superficies TIN y Curvas de Nivel -->
+    <div class="ribbon-group">
+      <div class="ribbon-buttons">
+        <button
+          class="rbtn"
+          :class="{ active: hasSurface && surfaceSettings.showTin }"
+          @click="$emit('toggle-tin')"
+          title="Generar/alternar Superficie TIN Delaunay 3D (Comando: TIN)"
+        >
+          <span class="rbtn-ic">🔺</span>
+          <span>TIN</span>
+        </button>
+        <button
+          class="rbtn"
+          :class="{ active: hasSurface && surfaceSettings.showContours }"
+          @click="$emit('toggle-curvas')"
+          title="Generar/alternar Curvas de Nivel Maestras y Secundarias (Comando: CURVAS)"
+        >
+          <span class="rbtn-ic">〰️</span>
+          <span>Curvas</span>
+        </button>
+      </div>
+      <span class="ribbon-group-label">Superficie</span>
     </div>
 
     <div class="ribbon-divider" />
@@ -122,7 +149,7 @@
     <!-- Exportar y Puente ANATI -->
     <div class="ribbon-group">
       <div class="ribbon-buttons">
-        <button class="rbtn rbtn-success" @click="$emit('export-dxf')" title="Exportar puntos, rumbos, cuadro y lotes a DXF AC1015 (Comando: EXPORTDXF)">
+        <button class="rbtn rbtn-success" @click="$emit('export-dxf')" title="Exportar puntos, rumbos, cuadro, lotes, TIN 3DFACE y curvas 3D a DXF AC1015 (Comando: EXPORTDXF)">
           <span class="rbtn-ic">💾</span>
           <span>DXF</span>
         </button>
@@ -166,12 +193,14 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import type { CadastralState, SurveyDisplayOptions } from '@/types/survey';
+import type { CadastralState, SurfaceSettings, SurveyDisplayOptions } from '@/types/survey';
 
 const props = defineProps<{
   toolspaceOpen: boolean;
   display: SurveyDisplayOptions;
   cadastral: CadastralState;
+  hasSurface: boolean;
+  surfaceSettings: SurfaceSettings;
   utmZone: 17 | 18;
   visibleCount: number;
   totalCount: number;
@@ -187,6 +216,8 @@ const emit = defineEmits<{
   (e: 'toggle-rumbos'): void;
   (e: 'toggle-cuadro'): void;
   (e: 'open-loteo'): void;
+  (e: 'toggle-tin'): void;
+  (e: 'toggle-curvas'): void;
   (e: 'toggle-toolspace'): void;
   (e: 'cycle-labels'): void;
   (e: 'zoom-points'): void;

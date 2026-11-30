@@ -33,6 +33,9 @@ import type {
   CogoPoint,
   PointGroup,
   PolygonMetrics,
+  SpotElevationMarker,
+  SurfaceModel,
+  SurfaceSettings,
   SurveyDisplayOptions
 } from '@/types/survey';
 import { evaluatePointAssignments } from '@/services/pointGroupEngine';
@@ -73,6 +76,9 @@ export interface SurveyCommandHandlers {
   onCuadro: () => void;
   onLote: () => void;
   onUseSelectedPolyline: () => void;
+  onTin: () => void;
+  onCurvas: () => void;
+  onCota: () => void;
 }
 
 class ActionSurveyCommand extends AcEdCommand {
@@ -106,7 +112,11 @@ export function registerSurveyCommands(handlers: SurveyCommandHandlers): void {
       ['RUMBOS', 'RUMBOS', ['RB', 'ACOTAR', 'ANOTAR'], handlers.onRumbos],
       ['CUADRO', 'CUADRO', ['CD', 'TABLA', 'DATOS'], handlers.onCuadro],
       ['LOTE', 'LOTE', ['LOTES', 'DIVIDIR', 'SEGREGAR'], handlers.onLote],
-      ['POLIGONO', 'POLIGONO', ['POL', 'LINDERO'], handlers.onUseSelectedPolyline]
+      ['POLIGONO', 'POLIGONO', ['POL', 'LINDERO'], handlers.onUseSelectedPolyline],
+      // Phase 3 — Superficies TIN y Curvas de Nivel
+      ['TIN', 'TIN', ['SUPERFICIE', 'SURF', 'DELAUNAY'], handlers.onTin],
+      ['CURVAS', 'CURVAS', ['CN', 'CONTOURS', 'NIVEL'], handlers.onCurvas],
+      ['COTA', 'COTA', ['SPOT', 'ELEV'], handlers.onCota]
     ];
 
     for (const [gName, lName, aliases, fn] of defs) {
@@ -295,6 +305,9 @@ class SurveyCadSyncController {
     display: SurveyDisplayOptions;
     cadastral?: CadastralState;
     parcelMetrics?: PolygonMetrics | null;
+    surface?: SurfaceModel | null;
+    surfaceSettings?: SurfaceSettings;
+    spotElevations?: SpotElevationMarker[];
     projectName?: string;
     utmZone?: 17 | 18;
     autoZoom?: boolean;
@@ -310,6 +323,9 @@ class SurveyCadSyncController {
       display,
       cadastral,
       parcelMetrics,
+      surface = null,
+      surfaceSettings,
+      spotElevations = [],
       projectName = 'POLIGONO',
       utmZone = 17,
       autoZoom = false
@@ -319,7 +335,8 @@ class SurveyCadSyncController {
 
     const hasBoundary = Boolean(boundary && boundary.points.length >= 2);
     const hasLots = Boolean(cadastral?.lotDivision && cadastral.lotDivision.lots.length > 0);
-    if (points.length === 0 && !hasBoundary && !hasLots) {
+    const hasSurface = Boolean(surface && surface.triangles.length > 0);
+    if (points.length === 0 && !hasBoundary && !hasLots && !hasSurface) {
       return;
     }
 
@@ -357,6 +374,94 @@ class SurveyCadSyncController {
     const { assignments } = evaluatePointAssignments(points, groups);
     const modelSpace = db.tables.blockTable.modelSpace;
     const batch: AcDbEntity[] = [];
+
+    // 0. Phase 3: TIN Surface & Contours (drawn first so points, boundary & labels stay crisp on top)
+    if (surface && surfaceSettings && surface.triangles.length > 0) {
+      // 0a. TIN Wireframe (unique edges)
+      if (surfaceSettings.showTin) {
+        this.ensureLayer('TOPO_TIN', '#475569', true);
+        for (const [ia, ib] of surface.edges) {
+          const va = surface.vertices[ia];
+          const vb = surface.vertices[ib];
+          const edgeLine = new AcDbLine(
+            new AcGePoint3d(va.e, va.n, 0),
+            new AcGePoint3d(vb.e, vb.n, 0)
+          );
+          edgeLine.layer = 'TOPO_TIN';
+          batch.push(edgeLine);
+        }
+      }
+
+      // 0b. Contour lines (minor + major)
+      if (surfaceSettings.showContours && surface.contours.length > 0) {
+        this.ensureLayer('TOPO_CURVAS_MENOR', '#b45309', true);
+        this.ensureLayer('TOPO_CURVAS_MAYOR', '#fb923c', true);
+
+        const hasMajor = surface.contours.some((c) => c.isMajor);
+        if (surfaceSettings.showContourLabels) {
+          this.ensureLayer('TOPO_CURVAS_LBL', '#fed7aa', true);
+        }
+
+        const lblTh = baseScale * 0.62;
+        for (const c of surface.contours) {
+          if (c.points.length < 2) continue;
+          const poly = new AcDbPolyline();
+          c.points.forEach((p, idx) => {
+            poly.addVertexAt(idx, new AcGePoint2d(p.e, p.n));
+          });
+          poly.closed = c.closed;
+          poly.elevation = c.elevation;
+          poly.layer = c.isMajor ? 'TOPO_CURVAS_MAYOR' : 'TOPO_CURVAS_MENOR';
+          batch.push(poly);
+
+          // Elevation label on major contours (or on minor if no major exist)
+          if (surfaceSettings.showContourLabels && c.labelAnchor && (c.isMajor || !hasMajor)) {
+            const zTxt = Number.isInteger(c.elevation)
+              ? c.elevation.toFixed(1)
+              : c.elevation.toFixed(2).replace(/0$/, '');
+            batch.push(
+              createAlignedText({
+                text: zTxt,
+                x: c.labelAnchor.e,
+                y: c.labelAnchor.n,
+                height: c.isMajor ? lblTh * 1.08 : lblTh * 0.9,
+                layer: 'TOPO_CURVAS_LBL',
+                rotationRad: c.labelAnchor.rotationRad,
+                hMode: AcDbTextHorizontalMode.CENTER,
+                vMode: AcDbTextVerticalMode.MIDDLE
+              })
+            );
+          }
+        }
+      }
+
+      // 0c. Spot elevation query markers (COTA)
+      if (spotElevations.length > 0) {
+        this.ensureLayer('TOPO_COTAS_INTERP', '#2dd4bf', true);
+        const sr = baseScale * 0.42;
+        const sth = baseScale * 0.68;
+        for (const sp of spotElevations) {
+          const c = new AcDbCircle(new AcGePoint3d(sp.e, sp.n, 0), sr);
+          c.layer = 'TOPO_COTAS_INTERP';
+          batch.push(c);
+          const h1 = new AcDbLine(new AcGePoint3d(sp.e - sr * 1.6, sp.n, 0), new AcGePoint3d(sp.e + sr * 1.6, sp.n, 0));
+          h1.layer = 'TOPO_COTAS_INTERP';
+          batch.push(h1);
+          const v1 = new AcDbLine(new AcGePoint3d(sp.e, sp.n - sr * 1.6, 0), new AcGePoint3d(sp.e, sp.n + sr * 1.6, 0));
+          v1.layer = 'TOPO_COTAS_INTERP';
+          batch.push(v1);
+          batch.push(
+            createAlignedText({
+              text: `Z=${sp.z.toFixed(2)} (${sp.slopePct.toFixed(1)}%)`,
+              x: sp.e + sr * 2.1,
+              y: sp.n + sth * 0.35,
+              height: sth,
+              layer: 'TOPO_COTAS_INTERP'
+            })
+          );
+        }
+      }
+    }
 
     // 1. COGO Points
     for (const a of assignments) {

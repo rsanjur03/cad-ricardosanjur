@@ -4,6 +4,9 @@ import type {
   CogoPoint,
   PointGroup,
   PolygonMetrics,
+  SpotElevationMarker,
+  SurfaceModel,
+  SurfaceSettings,
   SurveyDisplayOptions
 } from '@/types/survey';
 import { evaluatePointAssignments } from '@/services/pointGroupEngine';
@@ -75,6 +78,9 @@ export function buildSurveyDxf(params: {
   display: SurveyDisplayOptions;
   cadastral?: CadastralState;
   parcelMetrics?: PolygonMetrics | null;
+  surface?: SurfaceModel | null;
+  surfaceSettings?: SurfaceSettings;
+  spotElevations?: SpotElevationMarker[];
   projectName?: string;
   utmZone?: 17 | 18;
   onlyVisible?: boolean;
@@ -86,6 +92,9 @@ export function buildSurveyDxf(params: {
     display,
     cadastral,
     parcelMetrics,
+    surface = null,
+    surfaceSettings,
+    spotElevations = [],
     projectName = 'POLIGONO',
     utmZone = 17,
     onlyVisible = true
@@ -154,6 +163,21 @@ export function buildSurveyDxf(params: {
     if (hasLots) {
       layerMap.set('TOPO_LOTES', { color: '#f472b6', isOff: false });
       layerMap.set('TOPO_LOTES_LBL', { color: '#fbcfe8', isOff: false });
+    }
+  }
+  if (surface && surfaceSettings && surface.triangles.length > 0) {
+    if (surfaceSettings.showTin) {
+      layerMap.set('TOPO_TIN', { color: '#64748b', isOff: false });
+    }
+    if (surfaceSettings.showContours && surface.contours.length > 0) {
+      layerMap.set('TOPO_CURVAS_MENOR', { color: '#b45309', isOff: false });
+      layerMap.set('TOPO_CURVAS_MAYOR', { color: '#fb923c', isOff: false });
+      if (surfaceSettings.showContourLabels) {
+        layerMap.set('TOPO_CURVAS_LBL', { color: '#fed7aa', isOff: false });
+      }
+    }
+    if (spotElevations.length > 0) {
+      layerMap.set('TOPO_COTAS_INTERP', { color: '#2dd4bf', isOff: false });
     }
   }
 
@@ -327,7 +351,12 @@ export function buildSurveyDxf(params: {
     push(40, r.toFixed(4));
   };
 
-  const emitPolyline = (layer: string, pts: Array<{ e: number; n: number }>, closed: boolean) => {
+  const emitPolyline = (
+    layer: string,
+    pts: Array<{ e: number; n: number }>,
+    closed: boolean,
+    elevation = 0
+  ) => {
     if (pts.length < 2) return;
     push(0, 'LWPOLYLINE');
     push(5, nextHandle());
@@ -336,10 +365,39 @@ export function buildSurveyDxf(params: {
     push(100, 'AcDbPolyline');
     push(90, pts.length);
     push(70, closed ? 1 : 0);
+    if (Math.abs(elevation) > 1e-6) {
+      push(38, elevation.toFixed(4));
+    }
     for (const p of pts) {
       push(10, p.e.toFixed(4));
       push(20, p.n.toFixed(4));
     }
+  };
+
+  const emit3dFace = (
+    layer: string,
+    a: { e: number; n: number; z: number },
+    b: { e: number; n: number; z: number },
+    c: { e: number; n: number; z: number }
+  ) => {
+    push(0, '3DFACE');
+    push(5, nextHandle());
+    push(100, 'AcDbEntity');
+    push(8, layer);
+    push(100, 'AcDbFace');
+    push(10, a.e.toFixed(4));
+    push(20, a.n.toFixed(4));
+    push(30, a.z.toFixed(4));
+    push(11, b.e.toFixed(4));
+    push(21, b.n.toFixed(4));
+    push(31, b.z.toFixed(4));
+    push(12, c.e.toFixed(4));
+    push(22, c.n.toFixed(4));
+    push(32, c.z.toFixed(4));
+    // Repeat 3rd vertex as 4th vertex for triangular 3DFACE
+    push(13, c.e.toFixed(4));
+    push(23, c.n.toFixed(4));
+    push(33, c.z.toFixed(4));
   };
 
   // 1. COGO Points
@@ -592,6 +650,65 @@ export function buildSurveyDxf(params: {
         : `POLIGONAL ABIERTA | LONGITUD TOTAL: ${formatNumber(tableMetrics.perimeter, 2)} m`;
       const footerTextH = Math.min(th * 0.84, (totalW * 0.92) / Math.max(areaLine.length * 0.72, 1));
       emitText('TOPO_CUADRO_TEXTO', (x0 + x1) / 2, yAfterRows - footerH / 2, 0, footerTextH, areaLine, 0, 1, 2);
+    }
+  }
+
+  // 4. Phase 3: True 3D TIN Surface (3DFACE) & Elevated 3D Contours (LWPOLYLINE code 38)
+  if (surface && surfaceSettings && surface.triangles.length > 0) {
+    if (surfaceSettings.showTin) {
+      for (const tri of surface.triangles) {
+        emit3dFace(
+          'TOPO_TIN',
+          surface.vertices[tri.a],
+          surface.vertices[tri.b],
+          surface.vertices[tri.c]
+        );
+      }
+    }
+
+    if (surfaceSettings.showContours && surface.contours.length > 0) {
+      const hasMajor = surface.contours.some((c) => c.isMajor);
+      const lblTh = baseScale * 0.62;
+      for (const c of surface.contours) {
+        if (c.points.length < 2) continue;
+        const layer = c.isMajor ? 'TOPO_CURVAS_MAYOR' : 'TOPO_CURVAS_MENOR';
+        emitPolyline(layer, c.points, c.closed, c.elevation);
+
+        if (surfaceSettings.showContourLabels && c.labelAnchor && (c.isMajor || !hasMajor)) {
+          const zTxt = Number.isInteger(c.elevation)
+            ? c.elevation.toFixed(1)
+            : c.elevation.toFixed(2).replace(/0$/, '');
+          emitText(
+            'TOPO_CURVAS_LBL',
+            c.labelAnchor.e,
+            c.labelAnchor.n,
+            c.elevation,
+            c.isMajor ? lblTh * 1.08 : lblTh * 0.9,
+            zTxt,
+            c.labelAnchor.rotationDeg,
+            1,
+            2
+          );
+        }
+      }
+    }
+
+    if (spotElevations.length > 0) {
+      const sr = baseScale * 0.42;
+      const sth = baseScale * 0.68;
+      for (const sp of spotElevations) {
+        emitCircle('TOPO_COTAS_INTERP', sp.e, sp.n, sp.z, sr);
+        emitLine('TOPO_COTAS_INTERP', sp.e - sr * 1.6, sp.n, sp.z, sp.e + sr * 1.6, sp.n, sp.z);
+        emitLine('TOPO_COTAS_INTERP', sp.e, sp.n - sr * 1.6, sp.z, sp.e, sp.n + sr * 1.6, sp.z);
+        emitText(
+          'TOPO_COTAS_INTERP',
+          sp.e + sr * 2.1,
+          sp.n + sth * 0.35,
+          sp.z,
+          sth,
+          `Z=${sp.z.toFixed(2)} (${sp.slopePct.toFixed(1)}%)`
+        );
+      }
     }
   }
 

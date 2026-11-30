@@ -165,3 +165,81 @@ export interface CadPolylineInfo {
   perimeter: number;
   vertices: CadastralVertex[];
 }
+
+/* ================= PHASE 3: TIN SURFACE & CONTOURS ================= */
+
+export interface TinVertex {
+  e: number;
+  n: number;
+  z: number;
+  id?: string;
+}
+
+export interface TinTriangle {
+  /** Vertex indices into SurfaceModel.vertices */
+  a: number;
+  b: number;
+  c: number;
+  slopePct: number;
+  area2d: number;
+  area3d: number;
+}
+
+export interface ContourPolyline {
+  elevation: number;
+  isMajor: boolean;
+  closed: boolean;
+  points: Array<{ e: number; n: number }>;
+  length: number;
+  labelAnchor: { e: number; n: number; rotationRad: number; rotationDeg: number } | null;
+}
+
+export interface SpotElevationMarker {
+  id: string;
+  e: number;
+  n: number;
+  z: number;
+  slopePct: number;
+}
+
+export interface SurfaceStats {
+  pointCount: number;
+  triangleCount: number;
+  edgeCount: number;
+  minZ: number;
+  maxZ: number;
+  meanZ: number;
+  area2dM2: number;
+  area3dM2: number;
+  minSlopePct: number;
+  maxSlopePct: number;
+  meanSlopePct: number;
+  minorContourCount: number;
+  majorContourCount: number;
+}
+
+export interface SurfaceModel {
+  name: string;
+  sourceLabel: string;
+  vertices: TinVertex[];
+  triangles: TinTriangle[];
+  /** Unique undirected TIN wireframe edges as [idxA, idxB] for fast WebGL rendering */
+  edges: Array<[number, number]>;
+  contours: ContourPolyline[];
+  stats: SurfaceStats;
+  bounds: { minE: number; minN: number; maxE: number; maxN: number };
+}
+
+export interface SurfaceSettings {
+  /** 'visible' | 'all' | specific PointGroup id */
+  sourceMode: 'visible' | 'all' | string;
+  showTin: boolean;
+  showContours: boolean;
+  showContourLabels: boolean;
+  smoothContours: boolean;
+  minorInterval: number;
+  majorEvery: number;
+  /** Maximum triangle edge length in meters (0 = disabled) */
+  maxEdgeLength: number;
+  clipToBoundary: boolean;
+}
