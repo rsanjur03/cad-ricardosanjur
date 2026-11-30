@@ -151,6 +151,7 @@
 
     <ProjectsModal
       :open="projectsModalOpen"
+      :initial-tab="projectsModalInitialTab"
       :current-project-name="projectName"
       :local-projects="localProjects"
       :build-current-record="buildCurrentProjectRecord"
@@ -259,6 +260,7 @@ const groupModalOpen = ref(false);
 const loteoModalOpen = ref(false);
 const profileModalOpen = ref(false);
 const projectsModalOpen = ref(false);
+const projectsModalInitialTab = ref<'local' | 'cloud'>('local');
 const editingGroup = ref<PointGroup | null>(null);
 const presetSelectionUids = ref<string[]>([]);
 const localProjects = ref<SavedProjectRecord[]>(loadLocalProjects());
@@ -536,6 +538,20 @@ async function onCadViewerReady() {
     }
   } catch (err) {
     console.warn('[App] Could not decode incoming #p=... payload:', err);
+  }
+
+  // Auto-open Cloudflare R2 tab when returning from Zero Trust Access login (/api/login -> /?cloud=1)
+  try {
+    const qs = new URLSearchParams(window.location.search);
+    if (qs.get('cloud') === '1') {
+      qs.delete('cloud');
+      const cleanUrl = `${window.location.pathname}${qs.toString() ? '?' + qs.toString() : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+      projectsModalInitialTab.value = 'cloud';
+      projectsModalOpen.value = true;
+    }
+  } catch {
+    // non-fatal
   }
 
   refreshCadLayers();

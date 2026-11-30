@@ -4,10 +4,13 @@ const LOCAL_PROJECTS_KEY = 'cad.ricardosanjur.projects.v1';
 
 export interface CloudflareAccessStatus {
   available: boolean;
+  /** True when /api/me returned a 302 Zero Trust login redirect (Access is protecting /api/*) */
+  accessGateDetected: boolean;
   authenticated: boolean;
   email: string | null;
   jwtVerified: boolean;
   r2Configured: boolean;
+  loginUrl: string;
   logoutUrl: string;
 }
 
@@ -48,34 +51,56 @@ export function deleteLocalProject(id: string): SavedProjectRecord[] {
 /** Checks Cloudflare Zero Trust Access session & R2 bucket binding via Pages Function /api/me */
 export async function fetchCloudflareStatus(): Promise<CloudflareAccessStatus> {
   try {
-    const res = await fetch('/api/me', { credentials: 'same-origin' });
-    const contentType = res.headers.get('content-type') || '';
-    if (!res.ok || !contentType.includes('application/json')) {
+    const res = await fetch('/api/me', {
+      credentials: 'same-origin',
+      redirect: 'manual'
+    });
+    // When Zero Trust Access protects only /api/*, unauthenticated requests get a 302 redirect
+    if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
       return {
-        available: false,
+        available: true,
+        accessGateDetected: true,
         authenticated: false,
         email: null,
         jwtVerified: false,
         r2Configured: false,
+        loginUrl: '/api/login',
+        logoutUrl: '/cdn-cgi/access/logout'
+      };
+    }
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      return {
+        available: false,
+        accessGateDetected: false,
+        authenticated: false,
+        email: null,
+        jwtVerified: false,
+        r2Configured: false,
+        loginUrl: '/api/login',
         logoutUrl: '/cdn-cgi/access/logout'
       };
     }
     const data = await res.json();
     return {
       available: true,
+      accessGateDetected: false,
       authenticated: Boolean(data.authenticated),
       email: data.email || null,
       jwtVerified: Boolean(data.jwtVerified),
       r2Configured: Boolean(data.r2Configured),
+      loginUrl: '/api/login',
       logoutUrl: data.logoutUrl || '/cdn-cgi/access/logout'
     };
   } catch {
     return {
       available: false,
+      accessGateDetected: false,
       authenticated: false,
       email: null,
       jwtVerified: false,
       r2Configured: false,
+      loginUrl: '/api/login',
       logoutUrl: '/cdn-cgi/access/logout'
     };
   }

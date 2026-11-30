@@ -125,24 +125,46 @@
             <div class="cf-status-item">
               <span class="anati-lbl">Identidad (Zero Trust Access)</span>
               <span class="cf-badge" :class="cfStatus.authenticated ? 'ok' : 'warn'">
-                {{ cfStatus.authenticated ? `✅ ${cfStatus.email}` : '⚠️ Sin sesión Zero Trust' }}
+                {{
+                  cfStatus.authenticated
+                    ? `✅ ${cfStatus.email}`
+                    : cfStatus.accessGateDetected
+                      ? '🔒 Protegido · Inicia sesión'
+                      : '⚠️ Sin sesión Zero Trust'
+                }}
               </span>
             </div>
             <div class="cf-status-item">
               <span class="anati-lbl">Almacenamiento (R2 Binding)</span>
               <span class="cf-badge" :class="cfStatus.r2Configured ? 'ok' : 'warn'">
-                {{ cfStatus.r2Configured ? '✅ PROJECTS_BUCKET listo' : '⚠️ Falta PROJECTS_BUCKET' }}
+                {{
+                  cfStatus.r2Configured
+                    ? '✅ PROJECTS_BUCKET listo'
+                    : cfStatus.accessGateDetected
+                      ? '🔒 Se valida al iniciar sesión'
+                      : '⚠️ Falta PROJECTS_BUCKET'
+                }}
               </span>
             </div>
           </div>
 
-          <div v-if="isCloudReady" class="ts-toolbar">
-            <button type="button" class="tbtn" :disabled="busy" @click="refreshR2List">
-              🔄 Actualizar Lista R2
-            </button>
-            <a :href="cfStatus.logoutUrl" class="tbtn gact-danger cf-logout-link">
-              Cerrar Sesión Zero Trust
+          <div class="ts-toolbar">
+            <a
+              v-if="!cfStatus.authenticated"
+              :href="cfStatus.loginUrl"
+              class="tbtn tbtn-primary cf-logout-link"
+              title="Iniciar sesión con Cloudflare Zero Trust Access (solo correos autorizados)"
+            >
+              🔑 Iniciar Sesión Cloudflare
             </a>
+            <template v-else>
+              <button v-if="isCloudReady" type="button" class="tbtn" :disabled="busy" @click="refreshR2List">
+                🔄 Actualizar Lista R2
+              </button>
+              <a :href="cfStatus.logoutUrl" class="tbtn gact-danger cf-logout-link">
+                Cerrar Sesión Zero Trust
+              </a>
+            </template>
           </div>
 
           <div v-if="cloudMessage" class="cloud-status">{{ cloudMessage }}</div>
@@ -229,6 +251,7 @@ import {
 
 const props = defineProps<{
   open: boolean;
+  initialTab?: 'local' | 'cloud';
   currentProjectName: string;
   localProjects: SavedProjectRecord[];
   buildCurrentRecord: (name: string) => SavedProjectRecord;
@@ -252,10 +275,12 @@ const cloudMessage = ref('');
 const cloudProjects = ref<CloudProjectSummary[]>([]);
 const cfStatus = reactive<CloudflareAccessStatus>({
   available: false,
+  accessGateDetected: false,
   authenticated: false,
   email: null,
   jwtVerified: false,
   r2Configured: false,
+  loginUrl: '/api/login',
   logoutUrl: '/cdn-cgi/access/logout'
 });
 let pressedOutside = false;
@@ -268,6 +293,7 @@ watch(
     const el = dialogEl.value;
     if (!el) return;
     if (isOpen) {
+      if (props.initialTab) tab.value = props.initialTab;
       saveName.value = props.currentProjectName;
       cloudMessage.value = '';
       if (!el.open) el.showModal();
