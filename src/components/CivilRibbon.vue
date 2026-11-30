@@ -32,18 +32,54 @@
       <div class="ribbon-buttons">
         <button class="rbtn rbtn-primary" @click="$emit('open-import')" title="Importar CSV/TXT (Comando: IMPORTPTS)">
           <span class="rbtn-ic">📍</span>
-          <span>Importar Pts</span>
+          <span>Importar</span>
         </button>
         <button class="rbtn" @click="$emit('new-group')" title="Crear Grupo de Puntos filtrable (Comando: PTGROUP)">
           <span class="rbtn-ic">🗂️</span>
-          <span>Grupo +</span>
+          <span>Grupo+</span>
         </button>
-        <button class="rbtn" @click="$emit('load-demo')" title="Cargar levantamiento UTM 17N Chiriquí de ejemplo (Comando: TOPODEMO)">
+        <button class="rbtn" @click="$emit('load-demo')" title="Cargar levantamiento UTM 17N Chiriquí (Comando: TOPODEMO)">
           <span class="rbtn-ic">🗺️</span>
           <span>Demo UTM</span>
         </button>
       </div>
       <span class="ribbon-group-label">Topografía · COGO</span>
+    </div>
+
+    <div class="ribbon-divider" />
+
+    <!-- Fase 2: Catastro ANATI Panamá -->
+    <div class="ribbon-group">
+      <div class="ribbon-buttons">
+        <button
+          class="rbtn"
+          :class="{ active: cadastral.showBearings }"
+          @click="$emit('toggle-rumbos')"
+          title="Acotar rumbos, distancias y área ANATI en el polígono (Comando: RUMBOS)"
+        >
+          <span class="rbtn-ic">🧭</span>
+          <span>Rumbos</span>
+        </button>
+        <button
+          class="rbtn"
+          :class="{ active: cadastral.showTable }"
+          @click="$emit('toggle-cuadro')"
+          title="Insertar/ocultar Cuadro de Datos de Campo ANATI en el plano CAD (Comando: CUADRO)"
+        >
+          <span class="rbtn-ic">📋</span>
+          <span>Cuadro</span>
+        </button>
+        <button
+          class="rbtn"
+          :class="{ active: Boolean(cadastral.showLots && cadastral.lotDivision) }"
+          @click="$emit('open-loteo')"
+          title="Subdividir en lotes o segregar área exacta ANATI (Comando: LOTE)"
+        >
+          <span class="rbtn-ic">✂️</span>
+          <span>Loteo</span>
+        </button>
+      </div>
+      <span class="ribbon-group-label">Catastro ANATI</span>
     </div>
 
     <div class="ribbon-divider" />
@@ -58,7 +94,7 @@
           title="Mostrar u ocultar panel lateral Toolspace"
         >
           <span class="rbtn-ic">◧</span>
-          <span>Toolspace</span>
+          <span>Panel</span>
         </button>
         <button
           class="rbtn"
@@ -71,14 +107,14 @@
         </button>
         <button class="rbtn" @click="$emit('zoom-points')" title="Acercar a puntos COGO (Comando: ZOOMPTS)">
           <span class="rbtn-ic">🎯</span>
-          <span>Zoom Pts</span>
+          <span>Zoom</span>
         </button>
         <button class="rbtn" @click="$emit('zoom-extents')" title="Zoom Extents a todo el plano">
           <span class="rbtn-ic">⛶</span>
-          <span>Extents</span>
+          <span>Ext</span>
         </button>
       </div>
-      <span class="ribbon-group-label">Vista y Etiquetas</span>
+      <span class="ribbon-group-label">Vista</span>
     </div>
 
     <div class="ribbon-divider" />
@@ -86,16 +122,16 @@
     <!-- Exportar y Puente ANATI -->
     <div class="ribbon-group">
       <div class="ribbon-buttons">
-        <button class="rbtn rbtn-success" @click="$emit('export-dxf')" title="Exportar puntos visibles y lindero a AutoCAD DXF AC1015 (Comando: EXPORTDXF)">
+        <button class="rbtn rbtn-success" @click="$emit('export-dxf')" title="Exportar puntos, rumbos, cuadro y lotes a DXF AC1015 (Comando: EXPORTDXF)">
           <span class="rbtn-ic">💾</span>
-          <span>Exportar DXF</span>
+          <span>DXF</span>
         </button>
-        <button class="rbtn rbtn-bridge" @click="$emit('send-to-calculos')" title="Enviar puntos visibles a calculos.ricardosanjur.com para hoja ANATI">
+        <button class="rbtn rbtn-bridge" @click="$emit('send-to-calculos')" title="Enviar polígono a calculos.ricardosanjur.com para hoja oficial ANATI">
           <span class="rbtn-ic">⚡</span>
-          <span>Planos ANATI</span>
+          <span>ANATI</span>
         </button>
       </div>
-      <span class="ribbon-group-label">Salida y Puente</span>
+      <span class="ribbon-group-label">Salida</span>
     </div>
 
     <div class="ribbon-spacer" />
@@ -109,9 +145,12 @@
       >
         UTM {{ utmZone }}N
       </button>
-      <div class="pts-pill" :title="activeFileName ? `${activeFileName} · ${visibleCount} de ${totalCount} pts` : `Mostrando ${visibleCount} de ${totalCount} puntos COGO`">
+      <div
+        class="pts-pill"
+        :title="activeFileName ? `${activeFileName} · ${visibleCount} de ${totalCount} pts` : `Mostrando ${visibleCount} de ${totalCount} puntos COGO`"
+      >
         <span class="dot" :class="{ on: visibleCount > 0 }" />
-        <span>{{ visibleCount }}/{{ totalCount }} pts</span>
+        <span>{{ visibleCount }}/{{ totalCount }}</span>
       </div>
     </div>
 
@@ -127,11 +166,12 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import type { SurveyDisplayOptions } from '@/types/survey';
+import type { CadastralState, SurveyDisplayOptions } from '@/types/survey';
 
 const props = defineProps<{
   toolspaceOpen: boolean;
   display: SurveyDisplayOptions;
+  cadastral: CadastralState;
   utmZone: 17 | 18;
   visibleCount: number;
   totalCount: number;
@@ -144,6 +184,9 @@ const emit = defineEmits<{
   (e: 'open-import'): void;
   (e: 'new-group'): void;
   (e: 'load-demo'): void;
+  (e: 'toggle-rumbos'): void;
+  (e: 'toggle-cuadro'): void;
+  (e: 'open-loteo'): void;
   (e: 'toggle-toolspace'): void;
   (e: 'cycle-labels'): void;
   (e: 'zoom-points'): void;
@@ -170,9 +213,9 @@ function onCadFileSelected(ev: Event) {
 
 const labelModeText = computed(() => {
   const d = props.display;
-  if (d.showPointNumber && d.showElevation && d.showDescription) return 'Etq: #,Z,D';
-  if (d.showPointNumber && d.showDescription) return 'Etq: #,D';
-  if (d.showPointNumber) return 'Etq: #';
-  return 'Etq: Off';
+  if (d.showPointNumber && d.showElevation && d.showDescription) return '#,Z,D';
+  if (d.showPointNumber && d.showDescription) return '#,D';
+  if (d.showPointNumber) return '#';
+  return 'Off';
 });
 </script>

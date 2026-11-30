@@ -3,6 +3,7 @@
     <CivilRibbon
       :toolspace-open="toolspaceOpen"
       :display="display"
+      :cadastral="cadastral"
       :utm-zone="utmZone"
       :visible-count="evalResult.visibleCount"
       :total-count="points.length"
@@ -12,6 +13,9 @@
       @open-import="importModalOpen = true"
       @new-group="openNewGroupModal"
       @load-demo="handleLoadDemo"
+      @toggle-rumbos="handleToggleRumbos"
+      @toggle-cuadro="handleToggleCuadro"
+      @open-loteo="handleOpenLoteo"
       @toggle-toolspace="toolspaceOpen = !toolspaceOpen"
       @cycle-labels="cycleLabels"
       @zoom-points="handleZoomPoints"
@@ -31,8 +35,11 @@
         :owned-counts="evalResult.ownedCountsByGroupId"
         :cad-layers="cadLayers"
         :display="display"
+        :cadastral="cadastral"
+        :parcel-metrics="parcelMetrics"
         :has-boundary="Boolean(boundary && boundary.points.length >= 2)"
         :active-file-name="activeFileName"
+        :requested-tab="requestedToolspaceTab"
         @close="toolspaceOpen = false"
         @new-group="openNewGroupModal"
         @edit-group="openEditGroupModal"
@@ -48,6 +55,19 @@
         @delete-point="handleDeletePoint"
         @add-manual-point="handleAddManualPoint"
         @create-group-from-selection="openGroupFromSelection"
+        @build-boundary-from-uids="handleBuildBoundaryFromUids"
+        @build-boundary-from-group="handleBuildBoundaryFromGroup"
+        @use-selected-polyline="handleUseSelectedPolyline"
+        @toggle-parcel-closed="handleToggleParcelClosed"
+        @reverse-parcel-order="handleReverseParcelOrder"
+        @zoom-parcel="handleZoomParcel"
+        @update-cadastral="handleUpdateCadastral"
+        @pick-table-anchor="handlePickTableAnchor"
+        @copy-table-csv="handleCopyTableCsv"
+        @open-loteo="handleOpenLoteo"
+        @zoom-lot="handleZoomLot"
+        @add-cut-points-to-cogo="handleAddCutPointsToCogo"
+        @clear-lots="handleClearLots"
         @update-text-scale="handleUpdateTextScale"
         @toggle-boundary="handleToggleBoundary"
         @refresh-layers="refreshCadLayers"
@@ -81,12 +101,22 @@
       @save="handleSaveGroup"
     />
 
+    <LoteoModal
+      :open="loteoModalOpen"
+      :metrics="parcelMetrics"
+      :parcel-name="projectName"
+      :sec-decimals="cadastral.secDecimals"
+      :initial-show-lot-bearings="cadastral.showLotBearings"
+      @close="loteoModalOpen = false"
+      @apply="handleApplyLots"
+    />
+
     <div v-if="toastMessage" class="cad-toast">{{ toastMessage }}</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { computed, nextTick, reactive, ref } from 'vue';
 import { MlCadViewer } from '@mlightcad/cad-viewer';
 import {
   AcApDocManager,
@@ -94,14 +124,19 @@ import {
   AcEdOpenMode
 } from '@mlightcad/cad-simple-viewer';
 import CivilRibbon from '@/components/CivilRibbon.vue';
-import ToolspacePanel from '@/components/ToolspacePanel.vue';
+import ToolspacePanel, { type ToolspaceTab } from '@/components/ToolspacePanel.vue';
 import ImportPointsModal from '@/components/ImportPointsModal.vue';
 import PointGroupModal from '@/components/PointGroupModal.vue';
+import LoteoModal from '@/components/LoteoModal.vue';
 import type {
   BoundaryLink,
   CadLayerRow,
+  CadastralState,
+  CadastralVertex,
   CogoPoint,
+  LotSubdivisionResult,
   PointGroup,
+  PolygonMetrics,
   SurveyDisplayOptions
 } from '@/types/survey';
 import {
@@ -112,6 +147,7 @@ import {
   GROUP_COLOR_PALETTE
 } from '@/services/pointGroupEngine';
 import { buildChiriquiDemoDataset, nextPointUid } from '@/services/csvParser';
+import { analyzePolygon, buildAnatiTableCsv } from '@/services/cadastralEngine';
 import { buildSurveyDxf, downloadTextFile } from '@/services/dxfExporter';
 import { decodeProjectFromHash, encodePointsForCalculos } from '@/services/shareBridge';
 import {
@@ -139,8 +175,10 @@ AcApSettingManager.instance.apply(
 const writeMode = AcEdOpenMode.Write;
 const cadReady = ref(false);
 const toolspaceOpen = ref(true);
+const requestedToolspaceTab = ref<ToolspaceTab | null>(null);
 const importModalOpen = ref(false);
 const groupModalOpen = ref(false);
+const loteoModalOpen = ref(false);
 const editingGroup = ref<PointGroup | null>(null);
 const presetSelectionUids = ref<string[]>([]);
 
@@ -162,19 +200,51 @@ const display = reactive<SurveyDisplayOptions>({
   showBoundary: true
 });
 
+const cadastral = reactive<CadastralState>({
+  showBearings: false,
+  showAreaLabel: false,
+  showTable: false,
+  showLots: false,
+  showLotBearings: false,
+  secDecimals: 0,
+  showAzimuthInTable: false,
+  tableAnchor: null,
+  tableTarget: 'main',
+  lotDivision: null
+});
+
 const evalResult = computed(() => evaluatePointAssignments(points.value, groups.value));
+
+const parcelMetrics = computed<PolygonMetrics | null>(() => {
+  if (!boundary.value || boundary.value.points.length < 2) return null;
+  const verts: CadastralVertex[] = boundary.value.points.map((p, idx) => ({
+    id: p.id || String(idx + 1),
+    e: p.e,
+    n: p.n,
+    z: p.z ?? 0
+  }));
+  return analyzePolygon(verts, boundary.value.closed, cadastral.secDecimals);
+});
 
 const nextPointNumber = computed(() => {
   if (points.value.length === 0) return 1;
   return Math.max(...points.value.map((p) => p.num)) + 1;
 });
 
-function notify(msg: string, ms = 3600) {
+function notify(msg: string, ms = 3800) {
   toastMessage.value = msg;
   if (toastTimer) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
     toastMessage.value = '';
   }, ms);
+}
+
+function focusToolspaceTab(tab: ToolspaceTab) {
+  toolspaceOpen.value = true;
+  requestedToolspaceTab.value = null;
+  nextTick(() => {
+    requestedToolspaceTab.value = tab;
+  });
 }
 
 function refreshCadLayers() {
@@ -188,9 +258,50 @@ function syncToCad(autoZoom = false) {
     groups: groups.value,
     boundary: boundary.value,
     display,
+    cadastral,
+    parcelMetrics: parcelMetrics.value,
+    projectName: projectName.value,
+    utmZone: utmZone.value,
     autoZoom
   });
   refreshCadLayers();
+}
+
+/**
+ * Ensures there is an active parcel boundary before running RUMBOS, CUADRO, or LOTE.
+ * Tries: existing boundary -> selected/drawing CAD polyline -> visible MOJ points -> visible points.
+ */
+function ensureActiveParcel(): boolean {
+  if (boundary.value && boundary.value.points.length >= 2) {
+    return true;
+  }
+  const picked = surveyCad.getSelectedPolyline();
+  if (picked.polyline && picked.polyline.vertices.length >= 3) {
+    boundary.value = {
+      name: `POLILINEA_${picked.polyline.layer}`,
+      closed: picked.polyline.closed,
+      color: '#f59e0b',
+      points: picked.polyline.vertices.map((v) => ({ e: v.e, n: v.n, z: v.z, id: v.id }))
+    };
+    display.showBoundary = true;
+    return true;
+  }
+  const visiblePts = evalResult.value.assignments
+    .filter((a) => a.isVisible)
+    .map((a) => a.point);
+  const mojPts = visiblePts.filter((p) => p.desc.toUpperCase().startsWith('MOJ'));
+  const src = mojPts.length >= 3 ? mojPts : visiblePts;
+  if (src.length >= 3) {
+    boundary.value = {
+      name: mojPts.length >= 3 ? 'LINDERO_MOJONES' : 'POLIGONO_ACTIVO',
+      closed: true,
+      color: '#f59e0b',
+      points: src.map((p) => ({ e: p.e, n: p.n, z: p.z, id: p.idLabel }))
+    };
+    display.showBoundary = true;
+    return true;
+  }
+  return false;
 }
 
 async function onCadViewerReady() {
@@ -199,7 +310,7 @@ async function onCadViewerReady() {
   // Initialize a clean local metric DXF canvas immediately so Model layout & zoomTo work right away
   await surveyCad.ensureDocumentInitialized();
 
-  // Register AutoCAD-style surveying commands on MLightCAD's command line
+  // Register AutoCAD-style surveying + Phase 2 ANATI commands on MLightCAD's command line
   registerSurveyCommands({
     onImportPoints: () => {
       importModalOpen.value = true;
@@ -215,6 +326,18 @@ async function onCadViewerReady() {
     },
     onLoadDemo: () => {
       handleLoadDemo();
+    },
+    onRumbos: () => {
+      handleToggleRumbos();
+    },
+    onCuadro: () => {
+      handleToggleCuadro();
+    },
+    onLote: () => {
+      handleOpenLoteo();
+    },
+    onUseSelectedPolyline: () => {
+      handleUseSelectedPolyline();
     }
   });
 
@@ -241,7 +364,7 @@ async function onCadViewerReady() {
   }
 
   refreshCadLayers();
-  notify('CAD Pro listo. Usa "Demo UTM", "Importar Puntos" o "Abrir DWG/DXF" (comandos: IMPORTPTS, PTGROUP, TOPODEMO).', 4800);
+  notify('CAD Pro listo · Comandos: IMPORTPTS, PTGROUP, TOPODEMO, RUMBOS, CUADRO, LOTE, POLIGONO.', 5000);
 }
 
 function loadSharedBridgePayload(payload: Awaited<ReturnType<typeof decodeProjectFromHash>>) {
@@ -288,6 +411,13 @@ function loadSharedBridgePayload(payload: Awaited<ReturnType<typeof decodeProjec
     points: imported.map((p) => ({ e: p.e, n: p.n, z: p.z, id: p.idLabel }))
   };
 
+  cadastral.showBearings = true;
+  cadastral.showAreaLabel = true;
+  cadastral.lotDivision = null;
+  cadastral.showLots = false;
+  cadastral.tableAnchor = null;
+  cadastral.tableTarget = 'main';
+
   syncToCad(true);
   notify(`⚡ Proyecto "${projectName.value}" recibido desde calculos.ricardosanjur.com (${imported.length} vértices UTM ${utmZone.value}N).`, 5000);
 }
@@ -298,13 +428,12 @@ async function handleOpenCadFile(file: File) {
     const ok = await surveyCad.openCadFile(file);
     if (ok) {
       activeFileName.value = file.name;
-      // Re-overlay any loaded COGO points on top of the opened DWG/DXF
-      if (points.value.length > 0) {
+      if (points.value.length > 0 || boundary.value) {
         syncToCad(false);
       } else {
         refreshCadLayers();
       }
-      notify(`✅ Plano "${file.name}" abierto correctamente.`);
+      notify(`✅ Plano "${file.name}" abierto. Selecciona una polilínea y ejecuta RUMBOS / CUADRO / LOTE.`);
     } else {
       notify(`⚠️ No se pudo abrir "${file.name}". Verifica que sea DWG o DXF válido.`);
     }
@@ -321,6 +450,13 @@ async function handleNewDrawing() {
     points.value = [];
     groups.value = [createDefaultAllGroup()];
     boundary.value = null;
+    cadastral.showBearings = false;
+    cadastral.showAreaLabel = false;
+    cadastral.showTable = false;
+    cadastral.showLots = false;
+    cadastral.lotDivision = null;
+    cadastral.tableAnchor = null;
+    cadastral.tableTarget = 'main';
     refreshCadLayers();
     notify('📄 Nuevo plano creado.');
   } catch (err) {
@@ -336,9 +472,287 @@ function handleLoadDemo() {
   points.value = demo.points;
   groups.value = demo.groups;
   boundary.value = demo.boundary;
+  cadastral.lotDivision = null;
+  cadastral.showLots = false;
+  cadastral.tableAnchor = null;
+  cadastral.tableTarget = 'main';
   syncToCad(true);
-  notify('🗺️ Demo UTM 17N Chiriquí cargada (36 puntos COGO + 4 Grupos filtrables).');
+  notify('🗺️ Demo UTM 17N Chiriquí cargada (36 puntos + lindero de 7 mojones). Prueba Rumbos, Cuadro o Loteo.');
 }
+
+// ==================== PHASE 2: CATASTRO ANATI HANDLERS ====================
+
+function handleToggleRumbos() {
+  if (!ensureActiveParcel()) {
+    notify('⚠️ Carga Demo UTM, importa puntos o selecciona una polilínea CAD primero.');
+    return;
+  }
+  const next = !cadastral.showBearings;
+  cadastral.showBearings = next;
+  if (next) {
+    cadastral.showAreaLabel = true;
+    focusToolspaceTab('catastro');
+  }
+  syncToCad(false);
+  notify(
+    next
+      ? `🧭 RUMBOS activado: ${parcelMetrics.value?.legs.length || 0} tramos acotados + Área ${parcelMetrics.value?.anatiAreaText || ''}.`
+      : '🧭 Rumbos y distancias ocultados.'
+  );
+}
+
+function handleToggleCuadro() {
+  if (!ensureActiveParcel()) {
+    notify('⚠️ Carga Demo UTM, importa puntos o selecciona una polilínea CAD primero.');
+    return;
+  }
+  const next = !cadastral.showTable;
+  cadastral.showTable = next;
+  if (next) {
+    focusToolspaceTab('catastro');
+  }
+  syncToCad(false);
+  if (next) {
+    surveyCad.zoomExtents();
+    notify('📋 CUADRO de Datos de Campo ANATI insertado en el plano CAD (capas TOPO_CUADRO_DATOS / TEXTO).');
+  } else {
+    notify('📋 Cuadro de Datos ocultado.');
+  }
+}
+
+function handleOpenLoteo() {
+  if (!ensureActiveParcel()) {
+    notify('⚠️ Necesitas un polígono cerrado (Demo UTM o polilínea CAD) para usar LOTE.');
+    return;
+  }
+  focusToolspaceTab('catastro');
+  loteoModalOpen.value = true;
+}
+
+function handleUseSelectedPolyline() {
+  const { polyline, fromSelection } = surveyCad.getSelectedPolyline();
+  if (!polyline) {
+    notify('⚠️ No se encontró una polilínea cerrada en el plano. Dibuja una PLINE o abre un DWG/DXF.');
+    return;
+  }
+  boundary.value = {
+    name: `CAD_${polyline.layer}`,
+    closed: polyline.closed,
+    color: '#f59e0b',
+    points: polyline.vertices.map((v) => ({ e: v.e, n: v.n, z: v.z, id: v.id }))
+  };
+  display.showBoundary = true;
+  cadastral.showBearings = true;
+  cadastral.showAreaLabel = true;
+  cadastral.lotDivision = null;
+  cadastral.showLots = false;
+  cadastral.tableTarget = 'main';
+  cadastral.tableAnchor = null;
+  focusToolspaceTab('catastro');
+  syncToCad(false);
+  handleZoomParcel();
+  notify(
+    `📐 Polilínea ${fromSelection ? 'seleccionada' : `de capa "${polyline.layer}"`} adoptada (${polyline.vertexCount} vértices · ${parcelMetrics.value?.anatiAreaText || ''}).`
+  );
+}
+
+function handleBuildBoundaryFromUids(uids: string[]) {
+  const ordered = points.value.filter((p) => uids.includes(p.uid));
+  if (ordered.length < 3) return;
+  boundary.value = {
+    name: 'POLIGONO_SELECCION',
+    closed: true,
+    color: '#f59e0b',
+    points: ordered.map((p) => ({ e: p.e, n: p.n, z: p.z, id: p.idLabel }))
+  };
+  display.showBoundary = true;
+  cadastral.showBearings = true;
+  cadastral.showAreaLabel = true;
+  cadastral.lotDivision = null;
+  cadastral.showLots = false;
+  cadastral.tableTarget = 'main';
+  syncToCad(false);
+  notify(`📐 Polígono creado con ${ordered.length} puntos seleccionados.`);
+}
+
+function handleBuildBoundaryFromGroup(groupId: string) {
+  const grp = groups.value.find((g) => g.id === groupId);
+  const matching = evalResult.value.assignments
+    .filter((a) => a.matchedGroupIds.includes(groupId))
+    .map((a) => a.point);
+  if (matching.length < 3) {
+    notify('⚠️ Ese grupo tiene menos de 3 puntos para formar un polígono.');
+    return;
+  }
+  boundary.value = {
+    name: grp ? grp.name : 'POLIGONO_GRUPO',
+    closed: true,
+    color: '#f59e0b',
+    points: matching.map((p) => ({ e: p.e, n: p.n, z: p.z, id: p.idLabel }))
+  };
+  display.showBoundary = true;
+  cadastral.showBearings = true;
+  cadastral.showAreaLabel = true;
+  cadastral.lotDivision = null;
+  cadastral.showLots = false;
+  cadastral.tableTarget = 'main';
+  syncToCad(false);
+  handleZoomParcel();
+  notify(`📐 Polígono catastral generado desde "${grp?.name}" (${matching.length} vértices).`);
+}
+
+function handleToggleParcelClosed() {
+  if (!boundary.value) return;
+  boundary.value = { ...boundary.value, closed: !boundary.value.closed };
+  cadastral.lotDivision = null;
+  cadastral.showLots = false;
+  syncToCad(false);
+}
+
+function handleReverseParcelOrder() {
+  if (!boundary.value || boundary.value.points.length < 2) return;
+  const pts = [...boundary.value.points];
+  const first = pts[0];
+  const reversed = [first, ...pts.slice(1).reverse()];
+  boundary.value = { ...boundary.value, points: reversed };
+  syncToCad(false);
+  notify('🔄 Sentido del polígono invertido (horario ↔ antihorario).');
+}
+
+function handleZoomParcel() {
+  if (!parcelMetrics.value) return;
+  surveyCad.zoomToBox(parcelMetrics.value.bounds, 0.25);
+}
+
+function handleUpdateCadastral(patch: Partial<CadastralState>) {
+  Object.assign(cadastral, patch);
+  syncToCad(false);
+}
+
+async function handlePickTableAnchor() {
+  if (!ensureActiveParcel()) return;
+  notify('📍 Haz clic en el plano CAD para ubicar la esquina superior izquierda del Cuadro ANATI (Esc para cancelar)...', 6000);
+  const pt = await surveyCad.pickPointOnCanvas('Especifique esquina superior izquierda del Cuadro de Datos ANATI:');
+  if (!pt) {
+    notify('Ubicación manual cancelada.');
+    return;
+  }
+  cadastral.tableAnchor = pt;
+  cadastral.showTable = true;
+  syncToCad(false);
+  notify(`📋 Cuadro ANATI ubicado en E=${pt.e.toFixed(2)}, N=${pt.n.toFixed(2)}.`);
+}
+
+async function handleCopyTableCsv() {
+  if (!parcelMetrics.value) return;
+  let targetMetrics = parcelMetrics.value;
+  let title = projectName.value;
+  if (cadastral.tableTarget !== 'main' && cadastral.lotDivision) {
+    const found = cadastral.lotDivision.lots.find((l) => l.id === cadastral.tableTarget);
+    if (found) {
+      targetMetrics = found.metrics;
+      title = `${projectName.value} - ${found.name}`;
+    }
+  }
+  const csv = buildAnatiTableCsv(targetMetrics, title, utmZone.value, cadastral.showAzimuthInTable);
+  try {
+    await navigator.clipboard.writeText(csv);
+    notify('📄 Cuadro de Datos ANATI copiado al portapapeles (listo para pegar en Excel).');
+  } catch {
+    downloadTextFile(`${title.replace(/[^A-Za-z0-9_-]+/g, '_')}_Cuadro_ANATI.csv`, csv, 'text/csv');
+    notify('📄 Cuadro de Datos descargado como archivo CSV.');
+  }
+}
+
+function handleApplyLots(payload: { result: LotSubdivisionResult; showLotBearings: boolean }) {
+  cadastral.lotDivision = payload.result;
+  cadastral.showLots = true;
+  cadastral.showLotBearings = payload.showLotBearings;
+  syncToCad(false);
+  if (cadastral.showTable) {
+    surveyCad.zoomExtents();
+  } else {
+    handleZoomParcel();
+  }
+  notify(
+    `✂️ Subdivisión aplicada: ${payload.result.lots.length} lotes dibujados en TOPO_LOTES (${payload.result.cutVertices.length} mojones de corte).`
+  );
+}
+
+function handleZoomLot(lotId: string) {
+  const lot = cadastral.lotDivision?.lots.find((l) => l.id === lotId);
+  if (!lot) return;
+  surveyCad.zoomToBox(lot.metrics.bounds, 0.3);
+}
+
+function handleAddCutPointsToCogo() {
+  const cuts = cadastral.lotDivision?.cutVertices;
+  if (!cuts || cuts.length === 0) return;
+
+  let nextNum = nextPointNumber.value;
+  const added: CogoPoint[] = [];
+  for (const cv of cuts) {
+    const exists = points.value.some((p) => Math.hypot(p.e - cv.e, p.n - cv.n) < 0.01);
+    if (exists) continue;
+    added.push({
+      uid: nextPointUid(),
+      num: nextNum,
+      idLabel: cv.id,
+      e: cv.e,
+      n: cv.n,
+      z: cv.z ?? 0,
+      desc: cv.desc || 'CORTE'
+    });
+    nextNum++;
+  }
+
+  if (added.length === 0) {
+    notify('Los mojones de corte ya existen en la lista de puntos COGO.');
+    return;
+  }
+
+  points.value = [...points.value, ...added];
+
+  // Ensure a dedicated "Mojones de Corte" group exists at high priority
+  const hasCutGroup = groups.value.some((g) => g.id === 'grp-corte-lotes');
+  if (!hasCutGroup) {
+    const cutGrp: PointGroup = {
+      id: 'grp-corte-lotes',
+      name: 'Mojones de Corte',
+      layerName: buildGroupLayerName('Mojones de Corte'),
+      visible: true,
+      color: '#ec4899',
+      filterType: 'code',
+      codes: ['CORTE', 'MOJ CORTE*'],
+      rangeSpec: '',
+      selectedUids: [],
+      showLabels: true,
+      markerScale: 1.15,
+      priority: 5
+    };
+    const allGrp = groups.value.find((g) => g.isDefaultAll) || createDefaultAllGroup();
+    const others = groups.value
+      .filter((g) => !g.isDefaultAll)
+      .sort((a, b) => a.priority - b.priority);
+    groups.value = [cutGrp, ...others, allGrp].map((g, i) => ({
+      ...g,
+      priority: g.isDefaultAll ? 9999 : (i + 1) * 10
+    }));
+  }
+
+  syncToCad(false);
+  notify(`📍 ${added.length} mojones de corte agregados a Puntos COGO (grupo "Mojones de Corte").`);
+}
+
+function handleClearLots() {
+  cadastral.lotDivision = null;
+  cadastral.showLots = false;
+  cadastral.tableTarget = 'main';
+  syncToCad(false);
+  notify('🗑️ Subdivisión de lotes eliminada del plano.');
+}
+
+// ==================== PHASE 1: COGO POINTS & GROUPS HANDLERS ====================
 
 function handleImportPoints(payload: {
   points: CogoPoint[];
@@ -348,20 +762,21 @@ function handleImportPoints(payload: {
   if (payload.replaceExisting) {
     points.value = payload.points;
     boundary.value = null;
+    cadastral.lotDivision = null;
+    cadastral.showLots = false;
   } else {
     points.value = [...points.value, ...payload.points];
   }
 
   if (payload.autoCreateGroups) {
     const codes = extractUniqueCodes(payload.points);
-    let nextPriority = 10;
+    const nextPriority = 10;
     const existingNames = new Set(groups.value.map((g) => g.name.toLowerCase()));
     const newGroups: PointGroup[] = [];
 
     codes.forEach((c, idx) => {
       const grpName = `Código ${c.code}`;
       if (existingNames.has(grpName.toLowerCase())) return;
-      // Skip if an existing code group already includes this code
       const alreadyCovered = groups.value.some(
         (g) => g.filterType === 'code' && g.codes.includes(c.code)
       );
@@ -455,7 +870,7 @@ function handleSaveGroup(data: Omit<PointGroup, 'id' | 'priority'> & { id?: stri
       selectedUids: data.selectedUids,
       showLabels: data.showLabels,
       markerScale: data.markerScale,
-      priority: 5 // Put new group at top priority so it immediately takes ownership!
+      priority: 5
     };
     const allGrp = groups.value.find((g) => g.isDefaultAll) || createDefaultAllGroup();
     const others = groups.value
@@ -483,7 +898,6 @@ function handleToggleGroup(groupId: string) {
   const target = groups.value.find((g) => g.id === groupId);
   if (!target) return;
   target.visible = !target.visible;
-  // Instant layer toggle in MLightCAD!
   surveyCad.setGroupVisibility(target, target.visible);
   refreshCadLayers();
 }
@@ -607,9 +1021,12 @@ function handleToggleBoundary(show: boolean) {
 
 function handleToggleCadLayer(name: string, isOn: boolean) {
   surveyCad.toggleCadLayer(name, isOn);
-  // Keep Point Group toggle in sync if it is a survey group layer
   const grp = groups.value.find((g) => g.layerName === name);
   if (grp) grp.visible = isOn;
+  if (name === 'TOPO_RUMBOS_DIST') cadastral.showBearings = isOn;
+  if (name === 'TOPO_AREA_CENTRO') cadastral.showAreaLabel = isOn;
+  if (name === 'TOPO_CUADRO_DATOS') cadastral.showTable = isOn;
+  if (name === 'TOPO_LOTES') cadastral.showLots = isOn;
   refreshCadLayers();
 }
 
@@ -623,34 +1040,60 @@ function handleExportDxf() {
     groups: groups.value,
     boundary: boundary.value,
     display,
+    cadastral,
+    parcelMetrics: parcelMetrics.value,
+    projectName: projectName.value,
+    utmZone: utmZone.value,
     onlyVisible: true
   });
   const safeName = projectName.value.replace(/[^A-Za-z0-9_-]+/g, '_') || 'Topografia_Pro';
-  downloadTextFile(`${safeName}_UTM${utmZone.value}N.dxf`, dxf);
-  notify(`💾 DXF AC1015 exportado (${evalResult.value.visibleCount} puntos visibles en capas por grupo).`);
+  const utmSuffix = `_UTM${utmZone.value}N`;
+  const fileBase = safeName.toUpperCase().endsWith(utmSuffix) ? safeName : `${safeName}${utmSuffix}`;
+  downloadTextFile(`${fileBase}.dxf`, dxf);
+
+  const extras: string[] = [];
+  if (cadastral.showBearings) extras.push('Rumbos');
+  if (cadastral.showTable) extras.push('Cuadro ANATI');
+  if (cadastral.showLots && cadastral.lotDivision) extras.push(`${cadastral.lotDivision.lots.length} Lotes`);
+  const extraStr = extras.length > 0 ? ` + ${extras.join(', ')}` : '';
+  notify(`💾 DXF AC1015 exportado (${evalResult.value.visibleCount} pts${extraStr}).`);
 }
 
 async function handleSendToCalculos() {
+  const parcelPts = boundary.value?.points;
   const visiblePts = evalResult.value.assignments
     .filter((a) => a.isVisible)
     .map((a) => a.point);
 
-  if (visiblePts.length < 3) {
-    notify('⚠️ Necesitas al menos 3 puntos visibles para enviar un polígono a Planos ANATI.');
+  let toSend: CogoPoint[] = [];
+  if (parcelPts && parcelPts.length >= 3) {
+    toSend = parcelPts.slice(0, 60).map((p, idx) => ({
+      uid: `b-${idx}`,
+      num: idx + 1,
+      idLabel: p.id || String(idx + 1),
+      e: p.e,
+      n: p.n,
+      z: p.z ?? 0,
+      desc: 'MOJ'
+    }));
+  } else {
+    const visibleMoj = visiblePts.filter((p) => p.desc.toUpperCase().startsWith('MOJ'));
+    toSend = (visibleMoj.length >= 3 ? visibleMoj : visiblePts).slice(0, 60);
+  }
+
+  if (toSend.length < 3) {
+    notify('⚠️ Necesitas al menos 3 vértices para enviar un polígono a Planos ANATI.');
     return;
   }
-  // Prefer MOJ points if there are >=3 visible MOJ points; otherwise send visible points (up to 60)
-  const visibleMoj = visiblePts.filter((p) => p.desc.toUpperCase().startsWith('MOJ'));
-  const toSend = (visibleMoj.length >= 3 ? visibleMoj : visiblePts).slice(0, 60);
 
   const url = await encodePointsForCalculos({
     projectName: projectName.value,
     utmZone: utmZone.value,
     crsMode: 'utm',
-    closed: true,
+    closed: boundary.value ? boundary.value.closed : true,
     points: toSend
   });
   window.open(url, '_blank', 'noopener');
-  notify(`⚡ Enviados ${toSend.length} puntos a calculos.ricardosanjur.com (${visibleMoj.length >= 3 ? 'Mojones' : 'Puntos visibles'}).`);
+  notify(`⚡ Enviados ${toSend.length} vértices a calculos.ricardosanjur.com para hoja oficial ANATI.`);
 }
 </script>

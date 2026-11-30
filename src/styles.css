@@ -1092,3 +1092,409 @@ body {
   font-family: 'Cascadia Mono', 'Consolas', monospace;
   font-variant-numeric: tabular-nums;
 }
+
+/* ================= PHASE 2: CATASTRO ANATI & NATIVE DIALOG ================= */
+.ts-tabs-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.ts-tabs-4 .ts-tab {
+  font-size: 11px;
+  gap: 3px;
+  padding: 8px 2px;
+}
+
+.badge-anati {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fbbf24;
+}
+
+.ts-catastro-body {
+  overflow-y: auto;
+  gap: 8px;
+}
+
+.cat-box {
+  background: #141c2b;
+  border: 1px solid #26344d;
+  border-radius: 6px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.cat-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cat-box-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: #cbd5e1;
+}
+
+.cat-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+
+.cat-mini-actions {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.ts-select-inline {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  font-size: 11px;
+}
+
+.ts-select-xs {
+  width: auto;
+  padding: 2px 6px;
+  font-size: 10.5px;
+}
+
+.ts-empty-sub {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--cad-muted);
+}
+
+.anati-metrics-card {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.14) 0%, rgba(15, 23, 42, 0.9) 100%);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 7px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.anati-area-main {
+  font-size: 14px;
+  font-weight: 800;
+  color: #fbbf24;
+  letter-spacing: 0.3px;
+  font-family: 'Cascadia Mono', 'Consolas', monospace;
+}
+
+.anati-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.anati-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.anati-lbl {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  color: var(--cad-muted);
+}
+
+.anati-val {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.cat-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ts-check-indent {
+  padding-left: 18px;
+  font-size: 11px;
+  color: var(--cad-muted);
+}
+
+.layer-code {
+  font-family: 'Cascadia Mono', 'Consolas', monospace;
+  font-size: 10px;
+  color: #7dd3fc;
+  background: #0f172a;
+  padding: 0 4px;
+  border-radius: 3px;
+}
+
+.cat-subrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--cad-muted);
+}
+
+.tbtn-xs {
+  padding: 3px 7px;
+  font-size: 10.5px;
+}
+
+.cat-lot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cat-lot-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 7px;
+  background: #0f172a;
+  border: 1px solid #26344d;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.cat-lot-row:hover {
+  border-color: #f472b6;
+  background: rgba(244, 114, 182, 0.08);
+}
+
+.cat-lot-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.cat-lot-name {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.cat-lot-sub {
+  font-size: 10px;
+  color: var(--cad-muted);
+}
+
+.cat-lot-m2 {
+  font-size: 11px;
+  font-weight: 700;
+  color: #fbcfe8;
+  white-space: nowrap;
+}
+
+.cat-muted {
+  font-size: 11px;
+  color: var(--cad-muted);
+  line-height: 1.35;
+}
+
+.cat-legs-wrap {
+  max-height: 210px;
+  min-height: 110px;
+  overflow: auto;
+  border: 1px solid var(--cad-border);
+  border-radius: 5px;
+  background: #0f1522;
+  flex-shrink: 0;
+}
+
+/* Native accessible <dialog> for LoteoModal */
+dialog.native-cad-dialog {
+  margin: auto;
+  padding: 0;
+  width: min(560px, calc(100vw - 32px));
+  max-height: 88vh;
+  background: #171f2e;
+  color: var(--cad-text);
+  border: 1px solid #334563;
+  border-radius: 10px;
+  box-shadow: 0 20px 55px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+}
+
+dialog.native-cad-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.native-cad-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.native-cad-dialog::backdrop {
+  background: rgba(2, 6, 23, 0.74);
+  backdrop-filter: blur(3px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.dialog-h1 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.modal-warn {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #fde68a;
+}
+
+.loteo-parent-card {
+  background: #0f172a;
+  border: 1px solid #2b3c57;
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.loteo-parent-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #7dd3fc;
+  text-transform: uppercase;
+}
+
+.loteo-parent-stats {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #e2e8f0;
+  font-family: 'Cascadia Mono', 'Consolas', monospace;
+}
+
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.field-group label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+
+.field-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.radio-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.radio-card {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  background: #0f172a;
+  border: 1px solid #30415d;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.radio-card.active {
+  background: #0c4a6e;
+  border-color: #38bdf8;
+  color: #e0f2fe;
+}
+
+.az-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.az-slider {
+  flex: 1;
+  accent-color: #38bdf8;
+}
+
+.az-num {
+  width: 82px;
+}
+
+.preset-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.loteo-preview {
+  background: #0f172a;
+  border: 1px solid #2b3c57;
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.preview-summary {
+  font-size: 11.5px;
+  color: #7dd3fc;
+}
+
+.loteo-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.loteo-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  padding: 3px 4px;
+  border-bottom: 1px solid #1e293b;
+}
+
+.loteo-name {
+  font-weight: 700;
+  color: #f8fafc;
+  min-width: 96px;
+}
+
+.loteo-area {
+  color: #fbcfe8;
+  font-weight: 600;
+}
+
+.loteo-anati {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--cad-muted);
+}

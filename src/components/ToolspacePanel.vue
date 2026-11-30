@@ -8,7 +8,7 @@
       <button class="ts-close" @click="$emit('close')" title="Ocultar Toolspace">✕</button>
     </div>
 
-    <div class="ts-tabs">
+    <div class="ts-tabs ts-tabs-4">
       <button
         class="ts-tab"
         :class="{ active: activeTab === 'groups' }"
@@ -22,6 +22,16 @@
         @click="activeTab = 'points'"
       >
         Puntos <span class="badge">{{ points.length }}</span>
+      </button>
+      <button
+        class="ts-tab"
+        :class="{ active: activeTab === 'catastro' }"
+        @click="activeTab = 'catastro'"
+      >
+        Catastro
+        <span v-if="parcelMetrics && parcelMetrics.legs.length > 0" class="badge badge-anati">
+          {{ parcelMetrics.vertices.length }}
+        </span>
       </button>
       <button
         class="ts-tab"
@@ -171,6 +181,14 @@
         >
           🗂️ Grupo ({{ checkedUids.length }})
         </button>
+        <button
+          v-if="checkedUids.length >= 3"
+          class="tbtn"
+          @click="buildBoundaryFromChecked"
+          title="Crear polígono de lindero con los puntos marcados"
+        >
+          📐 Lindero ({{ checkedUids.length }})
+        </button>
       </div>
 
       <!-- Formulario rápido para agregar punto manual -->
@@ -254,7 +272,245 @@
       </div>
     </div>
 
-    <!-- TAB 3: CAPAS CAD (DWG/DXF) -->
+    <!-- TAB 3: CATASTRO ANATI (FASE 2: RUMBOS, CUADRO, LOTE) -->
+    <div v-else-if="activeTab === 'catastro'" class="ts-body ts-catastro-body">
+      <!-- Fuente del polígono -->
+      <div class="cat-box">
+        <div class="cat-box-head">
+          <span class="cat-box-title">Polígono Catastral Activo</span>
+          <span v-if="parcelMetrics" class="cat-pill">
+            {{ parcelMetrics.vertices.length }} vért. · {{ parcelMetrics.closed ? 'Cerrado' : 'Abierto' }}
+          </span>
+        </div>
+        <div class="ts-toolbar">
+          <button
+            class="tbtn tbtn-primary"
+            @click="$emit('use-selected-polyline')"
+            title="Tomar la polilínea seleccionada en el CAD o la polilínea principal del DWG/DXF (Comando: POLIGONO)"
+          >
+            📐 De Polilínea CAD
+          </button>
+          <select
+            class="ts-select ts-select-inline"
+            aria-label="Crear polígono desde grupo"
+            @change="onBuildFromGroupSelect"
+          >
+            <option value="">Desde Grupo...</option>
+            <option v-for="g in orderedGroups" :key="g.id" :value="g.id">
+              {{ g.name }} ({{ matchedCounts[g.id] || 0 }})
+            </option>
+          </select>
+        </div>
+        <div v-if="parcelMetrics && parcelMetrics.legs.length > 0" class="cat-mini-actions">
+          <button class="gact" @click="$emit('toggle-parcel-closed')" title="Alternar polígono cerrado o abierto">
+            {{ parcelMetrics.closed ? '🔓 Abrir' : '🔒 Cerrar' }}
+          </button>
+          <button class="gact" @click="$emit('reverse-parcel-order')" title="Invertir sentido horario / antihorario de los vértices">
+            🔄 Invertir Sentido
+          </button>
+          <button class="gact" @click="$emit('zoom-parcel')" title="Enfocar polígono en el CAD">
+            🎯 Enfocar
+          </button>
+        </div>
+      </div>
+
+      <!-- Estado vacío -->
+      <div v-if="!parcelMetrics || parcelMetrics.legs.length === 0" class="ts-empty">
+        <p>No hay un polígono catastral activo.</p>
+        <p class="ts-empty-sub">
+          Carga <strong>Demo UTM</strong>, abre un DWG/DXF y pulsa <strong>De Polilínea CAD</strong>, o selecciona un grupo de mojones.
+        </p>
+        <button class="tbtn tbtn-primary" @click="$emit('load-demo')">
+          🗺️ Cargar Demo Chiriquí
+        </button>
+      </div>
+
+      <template v-else>
+        <!-- Métricas oficiales ANATI -->
+        <div class="anati-metrics-card">
+          <div class="anati-area-main">{{ parcelMetrics.anatiAreaText }}</div>
+          <div class="anati-grid">
+            <div class="anati-stat">
+              <span class="anati-lbl">Área (m²)</span>
+              <span class="mono anati-val">{{ formatNumber(parcelMetrics.areaM2, 2) }}</span>
+            </div>
+            <div class="anati-stat">
+              <span class="anati-lbl">Hectáreas</span>
+              <span class="mono anati-val">{{ parcelMetrics.areaHa.toFixed(4) }} ha</span>
+            </div>
+            <div class="anati-stat">
+              <span class="anati-lbl">Perímetro</span>
+              <span class="mono anati-val">{{ formatNumber(parcelMetrics.perimeter, 2) }} m</span>
+            </div>
+            <div class="anati-stat">
+              <span class="anati-lbl">Sentido</span>
+              <span class="mono anati-val">{{ parcelMetrics.orientationSign < 0 ? 'Horario (CW)' : 'Antihor. (CCW)' }}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Herramientas RUMBOS y CUADRO -->
+        <div class="cat-box">
+          <div class="cat-box-head">
+            <span class="cat-box-title">Anotaciones y Cuadro ANATI</span>
+            <select
+              class="ts-select ts-select-xs"
+              :value="cadastral.secDecimals"
+              title="Decimales de segundos en rumbos"
+              @change="$emit('update-cadastral', { secDecimals: Number(($event.target as HTMLSelectElement).value) as 0 | 1 })"
+            >
+              <option :value="0">0" (ANATI)</option>
+              <option :value="1">0.1"</option>
+            </select>
+          </div>
+
+          <div class="cat-toggles">
+            <label class="ts-check-row">
+              <input
+                type="checkbox"
+                :checked="cadastral.showBearings"
+                @change="$emit('update-cadastral', { showBearings: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>🧭 Rumbos y Distancias (<code class="layer-code">RUMBOS</code>)</span>
+            </label>
+            <label class="ts-check-row">
+              <input
+                type="checkbox"
+                :checked="cadastral.showAreaLabel"
+                @change="$emit('update-cadastral', { showAreaLabel: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>🏷️ Área y Perímetro en Centroide</span>
+            </label>
+            <label class="ts-check-row">
+              <input
+                type="checkbox"
+                :checked="cadastral.showTable"
+                @change="$emit('update-cadastral', { showTable: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>📋 Cuadro de Datos en CAD (<code class="layer-code">CUADRO</code>)</span>
+            </label>
+            <label v-if="cadastral.showTable" class="ts-check-row ts-check-indent">
+              <input
+                type="checkbox"
+                :checked="cadastral.showAzimuthInTable"
+                @change="$emit('update-cadastral', { showAzimuthInTable: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>Incluir columna Azimut en cuadro</span>
+            </label>
+          </div>
+
+          <div class="ts-toolbar">
+            <button
+              class="tbtn"
+              @click="$emit('pick-table-anchor')"
+              title="Haz clic en el plano CAD para ubicar la esquina superior izquierda del Cuadro"
+            >
+              📍 Ubicar Cuadro
+            </button>
+            <button
+              v-if="cadastral.tableAnchor"
+              class="tbtn"
+              @click="$emit('update-cadastral', { tableAnchor: null })"
+              title="Volver a ubicación automática a la derecha del polígono"
+            >
+              ↺ Auto
+            </button>
+            <button
+              class="tbtn"
+              @click="$emit('copy-table-csv')"
+              title="Copiar Cuadro de Datos en formato CSV/Excel al portapapeles"
+            >
+              📄 Copiar CSV
+            </button>
+          </div>
+
+          <!-- Selector de qué polígono mostrar en el Cuadro si hay lotes -->
+          <div v-if="cadastral.lotDivision && cadastral.lotDivision.lots.length > 0 && cadastral.showTable" class="cat-subrow">
+            <label>Cuadro de:</label>
+            <select
+              class="ts-select ts-select-inline"
+              :value="cadastral.tableTarget"
+              @change="$emit('update-cadastral', { tableTarget: ($event.target as HTMLSelectElement).value })"
+            >
+              <option value="main">Polígono Principal</option>
+              <option v-for="lot in cadastral.lotDivision.lots" :key="lot.id" :value="lot.id">
+                {{ lot.name }} ({{ formatNumber(lot.metrics.areaM2, 2) }} m²)
+              </option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Herramienta LOTE / Subdivisión -->
+        <div class="cat-box">
+          <div class="cat-box-head">
+            <span class="cat-box-title">Subdivisión / Loteo (LOTE)</span>
+            <button class="tbtn tbtn-primary tbtn-xs" @click="$emit('open-loteo')">
+              ✂️ {{ cadastral.lotDivision ? 'Editar' : 'Subdividir' }}
+            </button>
+          </div>
+
+          <template v-if="cadastral.lotDivision && cadastral.lotDivision.lots.length > 0">
+            <div class="cat-lot-list">
+              <div
+                v-for="lot in cadastral.lotDivision.lots"
+                :key="lot.id"
+                class="cat-lot-row"
+                @click="$emit('zoom-lot', lot.id)"
+                title="Clic para enfocar este lote en el CAD"
+              >
+                <span class="color-dot" :style="{ backgroundColor: lot.color }" />
+                <div class="cat-lot-info">
+                  <div class="cat-lot-name">{{ lot.name }}</div>
+                  <div class="cat-lot-sub mono">{{ lot.metrics.anatiAreaText }}</div>
+                </div>
+                <span class="mono cat-lot-m2">{{ formatNumber(lot.metrics.areaM2, 1) }} m²</span>
+              </div>
+            </div>
+            <div class="ts-toolbar">
+              <button
+                class="tbtn"
+                @click="$emit('add-cut-points-to-cogo')"
+                title="Agregar los nuevos vértices de corte como puntos COGO en el grupo Mojones de Corte"
+              >
+                📍 +{{ cadastral.lotDivision.cutVertices.length }} Mojones Corte
+              </button>
+              <button
+                class="tbtn gact-danger"
+                @click="$emit('clear-lots')"
+                title="Quitar subdivisión del plano"
+              >
+                🗑️ Quitar
+              </button>
+            </div>
+          </template>
+          <div v-else class="cat-muted">
+            Divide el polígono en N lotes de área igual o segrega un área exacta en m².
+          </div>
+        </div>
+
+        <!-- Tabla compacta de rumbos y distancias en vivo -->
+        <div class="cat-legs-wrap">
+          <table class="pts-table">
+            <thead>
+              <tr>
+                <th>Tramo</th>
+                <th>Rumbo</th>
+                <th>Dist (m)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="leg in activeTableMetrics.legs" :key="leg.index">
+                <td class="mono col-id">{{ leg.fromId }}→{{ leg.toId }}</td>
+                <td class="mono">{{ leg.bearingText }}</td>
+                <td class="mono">{{ leg.dist.toFixed(2) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+    </div>
+
+    <!-- TAB 4: CAPAS CAD (DWG/DXF) -->
     <div v-else class="ts-body">
       <div class="ts-toolbar">
         <button class="tbtn" @click="$emit('refresh-layers')">🔄 Actualizar Capas</button>
@@ -295,17 +551,22 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import type {
   CadLayerRow,
+  CadastralState,
   CogoPoint,
   PointGroup,
+  PolygonMetrics,
   SurveyDisplayOptions
 } from '@/types/survey';
 import {
   describeGroupFilter,
   type PointAssignment
 } from '@/services/pointGroupEngine';
+import { formatNumber } from '@/services/cadastralEngine';
+
+export type ToolspaceTab = 'groups' | 'points' | 'catastro' | 'layers';
 
 const props = defineProps<{
   points: CogoPoint[];
@@ -315,8 +576,11 @@ const props = defineProps<{
   ownedCounts: Record<string, number>;
   cadLayers: CadLayerRow[];
   display: SurveyDisplayOptions;
+  cadastral: CadastralState;
+  parcelMetrics: PolygonMetrics | null;
   hasBoundary: boolean;
   activeFileName?: string;
+  requestedTab?: ToolspaceTab | null;
 }>();
 
 const emit = defineEmits<{
@@ -335,18 +599,38 @@ const emit = defineEmits<{
   (e: 'delete-point', uid: string): void;
   (e: 'add-manual-point', pt: { e: number; n: number; z: number; desc: string }): void;
   (e: 'create-group-from-selection', uids: string[]): void;
+  (e: 'build-boundary-from-uids', uids: string[]): void;
+  (e: 'build-boundary-from-group', groupId: string): void;
+  (e: 'use-selected-polyline'): void;
+  (e: 'toggle-parcel-closed'): void;
+  (e: 'reverse-parcel-order'): void;
+  (e: 'zoom-parcel'): void;
+  (e: 'update-cadastral', patch: Partial<CadastralState>): void;
+  (e: 'pick-table-anchor'): void;
+  (e: 'copy-table-csv'): void;
+  (e: 'open-loteo'): void;
+  (e: 'zoom-lot', lotId: string): void;
+  (e: 'add-cut-points-to-cogo'): void;
+  (e: 'clear-lots'): void;
   (e: 'update-text-scale', scale: number): void;
   (e: 'toggle-boundary', show: boolean): void;
   (e: 'refresh-layers'): void;
   (e: 'toggle-cad-layer', name: string, isOn: boolean): void;
 }>();
 
-const activeTab = ref<'groups' | 'points' | 'layers'>('groups');
+const activeTab = ref<ToolspaceTab>('groups');
 const searchQuery = ref('');
 const selectedGroupFilter = ref('');
 const layerSearch = ref('');
 const checkedUids = ref<string[]>([]);
 const showAddForm = ref(false);
+
+watch(
+  () => props.requestedTab,
+  (tab) => {
+    if (tab) activeTab.value = tab;
+  }
+);
 
 const manualPt = reactive({
   e: 342530,
@@ -358,6 +642,19 @@ const manualPt = reactive({
 const orderedGroups = computed(() =>
   [...props.groups].sort((a, b) => a.priority - b.priority)
 );
+
+const activeTableMetrics = computed<PolygonMetrics>(() => {
+  if (
+    props.cadastral.tableTarget !== 'main' &&
+    props.cadastral.lotDivision
+  ) {
+    const found = props.cadastral.lotDivision.lots.find(
+      (l) => l.id === props.cadastral.tableTarget
+    );
+    if (found) return found.metrics;
+  }
+  return props.parcelMetrics!;
+});
 
 const filteredAssignments = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
@@ -394,6 +691,20 @@ function createGroupFromChecked() {
   if (checkedUids.value.length === 0) return;
   emit('create-group-from-selection', [...checkedUids.value]);
   checkedUids.value = [];
+}
+
+function buildBoundaryFromChecked() {
+  if (checkedUids.value.length < 3) return;
+  emit('build-boundary-from-uids', [...checkedUids.value]);
+  activeTab.value = 'catastro';
+}
+
+function onBuildFromGroupSelect(ev: Event) {
+  const sel = ev.target as HTMLSelectElement;
+  const gid = sel.value;
+  if (!gid) return;
+  emit('build-boundary-from-group', gid);
+  sel.value = '';
 }
 
 function filterByGroup(groupId: string) {

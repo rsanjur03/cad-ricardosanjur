@@ -1,10 +1,13 @@
 import type {
   BoundaryLink,
+  CadastralState,
   CogoPoint,
   PointGroup,
+  PolygonMetrics,
   SurveyDisplayOptions
 } from '@/types/survey';
 import { evaluatePointAssignments } from '@/services/pointGroupEngine';
+import { formatAnatiArea, formatNumber } from '@/services/cadastralEngine';
 
 function hexToAci(hex: string): number {
   const clean = hex.replace('#', '').trim();
@@ -48,8 +51,12 @@ function hexToTrueColor(hex: string): number {
   return parseInt(clean, 16);
 }
 
+/** Converts degree symbol to AutoCAD native %%d and strips non-ASCII accents */
 function sanitizeDxfText(str: string): string {
   return String(str || '')
+    .replace(/°/g, '%%d')
+    .replace(/±/g, '%%p')
+    .replace(/²/g, '2')
     .replace(/[\r\n]+/g, ' ')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -57,17 +64,32 @@ function sanitizeDxfText(str: string): string {
 }
 
 /**
- * Exports COGO points (grouped into their Civil 3D Point Group layers) and optional
- * boundary polyline to an AutoCAD AC1015 (R2000) DXF string.
+ * Exports COGO points (grouped into their Civil 3D Point Group layers), boundary polyline,
+ * AND Phase 2 ANATI Cadastral layers (TOPO_RUMBOS_DIST, TOPO_AREA_CENTRO, TOPO_CUADRO_DATOS,
+ * TOPO_CUADRO_TEXTO, TOPO_LOTES, TOPO_LOTES_LBL) to an AutoCAD AC1015 (R2000) DXF string.
  */
 export function buildSurveyDxf(params: {
   points: CogoPoint[];
   groups: PointGroup[];
   boundary: BoundaryLink | null;
   display: SurveyDisplayOptions;
+  cadastral?: CadastralState;
+  parcelMetrics?: PolygonMetrics | null;
+  projectName?: string;
+  utmZone?: 17 | 18;
   onlyVisible?: boolean;
 }): string {
-  const { points, groups, boundary, display, onlyVisible = true } = params;
+  const {
+    points,
+    groups,
+    boundary,
+    display,
+    cadastral,
+    parcelMetrics,
+    projectName = 'POLIGONO',
+    utmZone = 17,
+    onlyVisible = true
+  } = params;
   const { assignments } = evaluatePointAssignments(points, groups);
   const filtered = onlyVisible ? assignments.filter((a) => a.isVisible) : assignments;
 
@@ -101,7 +123,12 @@ export function buildSurveyDxf(params: {
   }
 
   const span = Math.max(maxX - minX, maxY - minY, 20);
-  const baseScale = Math.max(0.25, Math.min(span * 0.0085, 4.0)) * (display.globalTextScale || 1);
+  const baseScale = Math.max(0.28, Math.min(span * 0.0085, 3.8)) * (display.globalTextScale || 1);
+
+  const activeMetrics = parcelMetrics && parcelMetrics.legs.length > 0 ? parcelMetrics : null;
+  const hasLots = Boolean(
+    cadastral?.showLots && cadastral.lotDivision && cadastral.lotDivision.lots.length > 0
+  );
 
   // Collect unique layers
   const layerMap = new Map<string, { color: string; isOff: boolean }>();
@@ -111,7 +138,23 @@ export function buildSurveyDxf(params: {
     layerMap.set(`${g.layerName}_LBL`, { color: g.color, isOff: !g.visible });
   }
   if (boundary && boundary.points.length >= 2) {
-    layerMap.set('TOPO_LINDERO', { color: boundary.color || '#f59e0b', isOff: false });
+    layerMap.set('TOPO_LINDERO', { color: boundary.color || '#f59e0b', isOff: !display.showBoundary });
+  }
+  if (cadastral && activeMetrics) {
+    if (cadastral.showBearings) {
+      layerMap.set('TOPO_RUMBOS_DIST', { color: '#38bdf8', isOff: false });
+    }
+    if (cadastral.showAreaLabel && activeMetrics.closed) {
+      layerMap.set('TOPO_AREA_CENTRO', { color: '#fbbf24', isOff: false });
+    }
+    if (cadastral.showTable) {
+      layerMap.set('TOPO_CUADRO_DATOS', { color: '#cbd5e1', isOff: false });
+      layerMap.set('TOPO_CUADRO_TEXTO', { color: '#ffffff', isOff: false });
+    }
+    if (hasLots) {
+      layerMap.set('TOPO_LOTES', { color: '#f472b6', isOff: false });
+      layerMap.set('TOPO_LOTES_LBL', { color: '#fbcfe8', isOff: false });
+    }
   }
 
   const lines: string[] = [];
@@ -133,12 +176,12 @@ export function buildSurveyDxf(params: {
   push(9, '$PDSIZE');
   push(40, (baseScale * 0.9).toFixed(4));
   push(9, '$EXTMIN');
-  push(10, (minX - span * 0.05).toFixed(4));
-  push(20, (minY - span * 0.05).toFixed(4));
+  push(10, (minX - span * 0.08).toFixed(4));
+  push(20, (minY - span * 0.08).toFixed(4));
   push(30, 0);
   push(9, '$EXTMAX');
-  push(10, (maxX + span * 0.05).toFixed(4));
-  push(20, (maxY + span * 0.05).toFixed(4));
+  push(10, (maxX + span * (cadastral?.showTable ? 0.95 : 0.1)).toFixed(4));
+  push(20, (maxY + span * 0.08).toFixed(4));
   push(30, 0);
   push(0, 'ENDSEC');
 
@@ -211,7 +254,17 @@ export function buildSurveyDxf(params: {
   push(0, 'SECTION');
   push(2, 'ENTITIES');
 
-  const emitText = (layer: string, x: number, y: number, z: number, height: number, text: string) => {
+  const emitText = (
+    layer: string,
+    x: number,
+    y: number,
+    z: number,
+    height: number,
+    text: string,
+    rotationDeg = 0,
+    hAlign = 0,
+    vAlign = 0
+  ) => {
     const clean = sanitizeDxfText(text);
     if (!clean) return;
     push(0, 'TEXT');
@@ -224,11 +277,31 @@ export function buildSurveyDxf(params: {
     push(30, z.toFixed(4));
     push(40, height.toFixed(4));
     push(1, clean);
+    if (Math.abs(rotationDeg) > 1e-4) {
+      push(50, rotationDeg.toFixed(3));
+    }
     push(7, 'STANDARD');
+    if (hAlign !== 0 || vAlign !== 0) {
+      push(72, hAlign);
+      push(11, x.toFixed(4));
+      push(21, y.toFixed(4));
+      push(31, z.toFixed(4));
+    }
     push(100, 'AcDbText');
+    if (vAlign !== 0) {
+      push(73, vAlign);
+    }
   };
 
-  const emitLine = (layer: string, x1: number, y1: number, z1: number, x2: number, y2: number, z2: number) => {
+  const emitLine = (
+    layer: string,
+    x1: number,
+    y1: number,
+    z1: number,
+    x2: number,
+    y2: number,
+    z2: number
+  ) => {
     push(0, 'LINE');
     push(5, nextHandle());
     push(100, 'AcDbEntity');
@@ -242,6 +315,34 @@ export function buildSurveyDxf(params: {
     push(31, z2.toFixed(4));
   };
 
+  const emitCircle = (layer: string, cx: number, cy: number, cz: number, r: number) => {
+    push(0, 'CIRCLE');
+    push(5, nextHandle());
+    push(100, 'AcDbEntity');
+    push(8, layer);
+    push(100, 'AcDbCircle');
+    push(10, cx.toFixed(4));
+    push(20, cy.toFixed(4));
+    push(30, cz.toFixed(4));
+    push(40, r.toFixed(4));
+  };
+
+  const emitPolyline = (layer: string, pts: Array<{ e: number; n: number }>, closed: boolean) => {
+    if (pts.length < 2) return;
+    push(0, 'LWPOLYLINE');
+    push(5, nextHandle());
+    push(100, 'AcDbEntity');
+    push(8, layer);
+    push(100, 'AcDbPolyline');
+    push(90, pts.length);
+    push(70, closed ? 1 : 0);
+    for (const p of pts) {
+      push(10, p.e.toFixed(4));
+      push(20, p.n.toFixed(4));
+    }
+  };
+
+  // 1. COGO Points
   for (const a of filtered) {
     const pt = a.point;
     const grp = a.ownerGroup;
@@ -250,7 +351,6 @@ export function buildSurveyDxf(params: {
     const r = baseScale * 0.45 * (grp.markerScale || 1);
     const th = baseScale * 0.72 * (grp.markerScale || 1);
 
-    // Real 3D POINT entity (for AutoCAD / Civil 3D NODE snap & TIN import)
     push(0, 'POINT');
     push(5, nextHandle());
     push(100, 'AcDbEntity');
@@ -260,16 +360,7 @@ export function buildSurveyDxf(params: {
     push(20, pt.n.toFixed(4));
     push(30, pt.z.toFixed(4));
 
-    // Circle + X marker
-    push(0, 'CIRCLE');
-    push(5, nextHandle());
-    push(100, 'AcDbEntity');
-    push(8, layer);
-    push(100, 'AcDbCircle');
-    push(10, pt.e.toFixed(4));
-    push(20, pt.n.toFixed(4));
-    push(30, pt.z.toFixed(4));
-    push(40, r.toFixed(4));
+    emitCircle(layer, pt.e, pt.n, pt.z, r);
 
     const d = r * 1.45;
     emitLine(layer, pt.e - d, pt.n - d, pt.z, pt.e + d, pt.n + d, pt.z);
@@ -292,18 +383,215 @@ export function buildSurveyDxf(params: {
     }
   }
 
-  // Optional Boundary LWPOLYLINE
+  // 2. Active Boundary LWPOLYLINE
   if (display.showBoundary && boundary && boundary.points.length >= 2) {
-    push(0, 'LWPOLYLINE');
-    push(5, nextHandle());
-    push(100, 'AcDbEntity');
-    push(8, 'TOPO_LINDERO');
-    push(100, 'AcDbPolyline');
-    push(90, boundary.points.length);
-    push(70, boundary.closed ? 1 : 0);
-    for (const bp of boundary.points) {
-      push(10, bp.e.toFixed(4));
-      push(20, bp.n.toFixed(4));
+    emitPolyline('TOPO_LINDERO', boundary.points, boundary.closed);
+  }
+
+  // 3. Phase 2 ANATI Cadastral Entities
+  if (cadastral && activeMetrics) {
+    // 3a. RUMBOS Y DISTANCIAS
+    if (cadastral.showBearings) {
+      const legTh = baseScale * 0.78;
+      const offsetOut = legTh * 1.45;
+      const offsetIn = legTh * 1.15;
+      for (const leg of activeMetrics.legs) {
+        if (leg.dist < 0.05) continue;
+        emitText(
+          'TOPO_RUMBOS_DIST',
+          leg.midE + leg.outNx * offsetOut,
+          leg.midN + leg.outNy * offsetOut,
+          0,
+          legTh,
+          leg.bearingText,
+          leg.textRotationDeg,
+          1,
+          2
+        );
+        emitText(
+          'TOPO_RUMBOS_DIST',
+          leg.midE - leg.outNx * offsetIn,
+          leg.midN - leg.outNy * offsetIn,
+          0,
+          legTh * 0.88,
+          `${leg.dist.toFixed(2)} m`,
+          leg.textRotationDeg,
+          1,
+          2
+        );
+      }
+    }
+
+    // 3b. AREA EN CENTROIDE
+    if (cadastral.showAreaLabel && activeMetrics.closed && activeMetrics.areaM2 > 0) {
+      const cx = activeMetrics.centroid.e;
+      const cy = activeMetrics.centroid.n;
+      const thTitle = baseScale * 1.15;
+      const thSub = baseScale * 0.86;
+      const yOffset = hasLots ? activeMetrics.bounds.maxN - cy + thTitle * 3.5 : 0;
+
+      emitText('TOPO_AREA_CENTRO', cx, cy + yOffset + thTitle * 1.45, 0, thTitle, projectName.toUpperCase(), 0, 1, 2);
+      emitText('TOPO_AREA_CENTRO', cx, cy + yOffset, 0, thSub, `AREA = ${formatNumber(activeMetrics.areaM2, 2)} m2`, 0, 1, 2);
+      emitText('TOPO_AREA_CENTRO', cx, cy + yOffset - thSub * 1.55, 0, thSub * 0.92, formatAnatiArea(activeMetrics.areaM2, true), 0, 1, 2);
+      emitText('TOPO_AREA_CENTRO', cx, cy + yOffset - thSub * 3.0, 0, thSub * 0.84, `PERIM = ${formatNumber(activeMetrics.perimeter, 2)} m`, 0, 1, 2);
+    }
+
+    // 3c. LOTES SUBDIVIDIDOS
+    if (hasLots && cadastral.lotDivision) {
+      const lotTh = baseScale * 0.9;
+      for (const lot of cadastral.lotDivision.lots) {
+        if (lot.metrics.vertices.length < 3) continue;
+        emitPolyline('TOPO_LOTES', lot.metrics.vertices, true);
+        const lc = lot.metrics.centroid;
+        emitText('TOPO_LOTES_LBL', lc.e, lc.n + lotTh * 1.1, 0, lotTh, lot.name, 0, 1, 2);
+        emitText('TOPO_LOTES_LBL', lc.e, lc.n - lotTh * 0.2, 0, lotTh * 0.82, `${formatNumber(lot.metrics.areaM2, 2)} m2`, 0, 1, 2);
+        emitText('TOPO_LOTES_LBL', lc.e, lc.n - lotTh * 1.4, 0, lotTh * 0.72, formatAnatiArea(lot.metrics.areaM2, true), 0, 1, 2);
+
+        if (cadastral.showLotBearings) {
+          const subTh = baseScale * 0.6;
+          for (const leg of lot.metrics.legs) {
+            if (leg.dist < 0.2) continue;
+            emitText(
+              'TOPO_LOTES_LBL',
+              leg.midE - leg.outNx * (subTh * 1.3),
+              leg.midN - leg.outNy * (subTh * 1.3),
+              0,
+              subTh,
+              `${leg.bearingText} (${leg.dist.toFixed(2)}m)`,
+              leg.textRotationDeg,
+              1,
+              2
+            );
+          }
+        }
+      }
+
+      const cutR = baseScale * 0.38;
+      for (const cv of cadastral.lotDivision.cutVertices) {
+        emitCircle('TOPO_LOTES', cv.e, cv.n, 0, cutR);
+        emitText('TOPO_LOTES_LBL', cv.e + cutR * 1.8, cv.n + cutR * 1.2, 0, baseScale * 0.65, cv.id);
+      }
+    }
+
+    // 3d. CUADRO DE DATOS DE CAMPO ANATI
+    if (cadastral.showTable) {
+      let tableMetrics = activeMetrics;
+      let tableTitle = projectName;
+      if (cadastral.tableTarget !== 'main' && cadastral.lotDivision) {
+        const foundLot = cadastral.lotDivision.lots.find((l) => l.id === cadastral.tableTarget);
+        if (foundLot) {
+          tableMetrics = foundLot.metrics;
+          tableTitle = `${projectName} - ${foundLot.name}`;
+        }
+      }
+
+      const th = baseScale * 0.68;
+      const anchorE =
+        cadastral.tableAnchor?.e ?? activeMetrics.bounds.maxE + Math.max(span * 0.16, th * 12);
+      const anchorN = cadastral.tableAnchor?.n ?? activeMetrics.bounds.maxN;
+      const includeAz = cadastral.showAzimuthInTable;
+
+      const cols = includeAz
+        ? [
+            { label: 'EST.', w: th * 5.2 },
+            { label: 'P.V.', w: th * 5.2 },
+            { label: 'RUMBO', w: th * 15.8 },
+            { label: 'AZIMUT', w: th * 12.2 },
+            { label: 'DIST (m)', w: th * 9.8 },
+            { label: 'NORTE (Y)', w: th * 13.0 },
+            { label: 'ESTE (X)', w: th * 13.0 }
+          ]
+        : [
+            { label: 'EST.', w: th * 5.4 },
+            { label: 'P.V.', w: th * 5.4 },
+            { label: 'RUMBO', w: th * 16.2 },
+            { label: 'DIST (m)', w: th * 10.2 },
+            { label: 'NORTE (Y)', w: th * 13.4 },
+            { label: 'ESTE (X)', w: th * 13.4 }
+          ];
+
+      const totalW = cols.reduce((s, c) => s + c.w, 0);
+      const titleH = th * 3.1;
+      const subH = th * 2.0;
+      const hdrH = th * 2.4;
+      const rowH = th * 2.15;
+      const footerH = th * 3.2;
+
+      const x0 = anchorE;
+      const x1 = anchorE + totalW;
+      const yTop = anchorN;
+      const yAfterTitle = yTop - titleH;
+      const yAfterSub = yAfterTitle - subH;
+      const yAfterHdr = yAfterSub - hdrH;
+      const yAfterRows = yAfterHdr - tableMetrics.legs.length * rowH;
+      const yBottom = yAfterRows - footerH;
+
+      emitPolyline(
+        'TOPO_CUADRO_DATOS',
+        [
+          { e: x0, n: yTop },
+          { e: x1, n: yTop },
+          { e: x1, n: yBottom },
+          { e: x0, n: yBottom }
+        ],
+        true
+      );
+      emitLine('TOPO_CUADRO_DATOS', x0, yAfterTitle, 0, x1, yAfterTitle, 0);
+      emitLine('TOPO_CUADRO_DATOS', x0, yAfterSub, 0, x1, yAfterSub, 0);
+      emitLine('TOPO_CUADRO_DATOS', x0, yAfterHdr, 0, x1, yAfterHdr, 0);
+      emitLine('TOPO_CUADRO_DATOS', x0, yAfterRows, 0, x1, yAfterRows, 0);
+
+      const titleStr = `CUADRO DE DATOS - ${tableTitle.toUpperCase()}`;
+      const titleTextH = Math.min(th * 1.05, (totalW * 0.9) / Math.max(titleStr.length * 0.72, 1));
+      emitText('TOPO_CUADRO_TEXTO', (x0 + x1) / 2, yTop - titleH / 2, 0, titleTextH, titleStr, 0, 1, 2);
+      const subStr = `SISTEMA WGS84 UTM ZONA ${utmZone}N  |  UNIDADES: METROS`;
+      const subTextH = Math.min(th * 0.78, (totalW * 0.9) / Math.max(subStr.length * 0.72, 1));
+      emitText('TOPO_CUADRO_TEXTO', (x0 + x1) / 2, yAfterTitle - subH / 2, 0, subTextH, subStr, 0, 1, 2);
+
+      let colX = x0;
+      for (let c = 0; c < cols.length; c++) {
+        if (c > 0) emitLine('TOPO_CUADRO_DATOS', colX, yAfterSub, 0, colX, yAfterRows, 0);
+        emitText('TOPO_CUADRO_TEXTO', colX + cols[c].w / 2, yAfterSub - hdrH / 2, 0, th * 0.88, cols[c].label, 0, 1, 2);
+        colX += cols[c].w;
+      }
+
+      for (let i = 0; i < tableMetrics.legs.length; i++) {
+        const leg = tableMetrics.legs[i];
+        const rowTop = yAfterHdr - i * rowH;
+        const rowMid = rowTop - rowH / 2;
+        if (i > 0) emitLine('TOPO_CUADRO_DATOS', x0, rowTop, 0, x1, rowTop, 0);
+
+        const cells = includeAz
+          ? [
+              leg.fromId,
+              leg.toId,
+              leg.bearingText,
+              leg.azimuthText,
+              leg.dist.toFixed(2),
+              leg.from.n.toFixed(3),
+              leg.from.e.toFixed(3)
+            ]
+          : [
+              leg.fromId,
+              leg.toId,
+              leg.bearingText,
+              leg.dist.toFixed(2),
+              leg.from.n.toFixed(3),
+              leg.from.e.toFixed(3)
+            ];
+
+        let cx = x0;
+        for (let c = 0; c < cols.length; c++) {
+          emitText('TOPO_CUADRO_TEXTO', cx + cols[c].w / 2, rowMid, 0, th * 0.82, cells[c], 0, 1, 2);
+          cx += cols[c].w;
+        }
+      }
+
+      const areaLine = tableMetrics.closed
+        ? `AREA: ${formatNumber(tableMetrics.areaM2, 2)} m2 (${formatAnatiArea(tableMetrics.areaM2, true)}) | PERIM: ${formatNumber(tableMetrics.perimeter, 2)} m`
+        : `POLIGONAL ABIERTA | LONGITUD TOTAL: ${formatNumber(tableMetrics.perimeter, 2)} m`;
+      const footerTextH = Math.min(th * 0.84, (totalW * 0.92) / Math.max(areaLine.length * 0.72, 1));
+      emitText('TOPO_CUADRO_TEXTO', (x0 + x1) / 2, yAfterRows - footerH / 2, 0, footerTextH, areaLine, 0, 1, 2);
     }
   }
 

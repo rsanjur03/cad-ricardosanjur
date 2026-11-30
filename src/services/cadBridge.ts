@@ -3,10 +3,13 @@ import {
   AcApDocManager,
   AcEdCommand,
   AcEdOpenMode,
+  AcEdPromptPointOptions,
+  AcEdPromptStatus,
   LIBREDWG_PARSER_WORKER_FILE
 } from '@mlightcad/cad-simple-viewer';
 import {
   AcCmColor,
+  AcDb2dPolyline,
   AcDbCircle,
   AcDbDatabaseConverterManager,
   AcDbEntity,
@@ -14,6 +17,8 @@ import {
   AcDbLine,
   AcDbPolyline,
   AcDbText,
+  AcDbTextHorizontalMode,
+  AcDbTextVerticalMode,
   AcGeBox2d,
   AcGePoint2d,
   AcGePoint3d
@@ -22,11 +27,16 @@ import { AcDbLibreDwgConverter } from '@mlightcad/libredwg-converter';
 import type {
   BoundaryLink,
   CadLayerRow,
+  CadPolylineInfo,
+  CadastralState,
+  CadastralVertex,
   CogoPoint,
   PointGroup,
+  PolygonMetrics,
   SurveyDisplayOptions
 } from '@/types/survey';
 import { evaluatePointAssignments } from '@/services/pointGroupEngine';
+import { analyzePolygon, formatAnatiArea, formatNumber } from '@/services/cadastralEngine';
 
 let dwgConverterRegistered = false;
 let commandsRegistered = false;
@@ -59,6 +69,10 @@ export interface SurveyCommandHandlers {
   onZoomPoints: () => void;
   onExportDxf: () => void;
   onLoadDemo: () => void;
+  onRumbos: () => void;
+  onCuadro: () => void;
+  onLote: () => void;
+  onUseSelectedPolyline: () => void;
 }
 
 class ActionSurveyCommand extends AcEdCommand {
@@ -87,7 +101,12 @@ export function registerSurveyCommands(handlers: SurveyCommandHandlers): void {
       ['PTGROUP', 'PTGROUP', ['PG', 'GRUPOS'], handlers.onNewPointGroup],
       ['ZOOMPTS', 'ZOOMPTS', ['ZP'], handlers.onZoomPoints],
       ['EXPORTDXF', 'EXPORTDXF', ['EXD'], handlers.onExportDxf],
-      ['TOPODEMO', 'TOPODEMO', ['TD'], handlers.onLoadDemo]
+      ['TOPODEMO', 'TOPODEMO', ['TD'], handlers.onLoadDemo],
+      // Phase 2 — Herramientas Catastrales ANATI
+      ['RUMBOS', 'RUMBOS', ['RB', 'ACOTAR', 'ANOTAR'], handlers.onRumbos],
+      ['CUADRO', 'CUADRO', ['CD', 'TABLA', 'DATOS'], handlers.onCuadro],
+      ['LOTE', 'LOTE', ['LOTES', 'DIVIDIR', 'SEGREGAR'], handlers.onLote],
+      ['POLIGONO', 'POLIGONO', ['POL', 'LINDERO'], handlers.onUseSelectedPolyline]
     ];
 
     for (const [gName, lName, aliases, fn] of defs) {
@@ -132,12 +151,48 @@ const BLANK_METRIC_DXF = [
   ''
 ].join('\r\n');
 
+function createAlignedText(params: {
+  text: string;
+  x: number;
+  y: number;
+  height: number;
+  layer: string;
+  rotationRad?: number;
+  hMode?: AcDbTextHorizontalMode;
+  vMode?: AcDbTextVerticalMode;
+}): AcDbText {
+  const {
+    text,
+    x,
+    y,
+    height,
+    layer,
+    rotationRad = 0,
+    hMode = AcDbTextHorizontalMode.LEFT,
+    vMode = AcDbTextVerticalMode.BASELINE
+  } = params;
+  const t = new AcDbText();
+  t.textString = text;
+  t.height = height;
+  t.layer = layer;
+  t.rotation = rotationRad;
+  const pt = new AcGePoint3d(x, y, 0);
+  t.position = pt;
+  if (hMode !== AcDbTextHorizontalMode.LEFT || vMode !== AcDbTextVerticalMode.BASELINE) {
+    t.horizontalMode = hMode;
+    t.verticalMode = vMode;
+    t.alignmentPoint = new AcGePoint3d(x, y, 0);
+  }
+  return t;
+}
+
 /**
- * Manages our COGO point and boundary entities inside the active MLightCAD document,
- * keeping track of created handles so updates/toggles are fast and leak-free.
+ * Manages our COGO points, boundary polyline, and Phase 2 ANATI Cadastral entities
+ * (RUMBOS, AREA, CUADRO DE DATOS, LOTES) inside the active MLightCAD document.
  */
 class SurveyCadSyncController {
   private managedEntities: AcDbEntity[] = [];
+  private managedIds = new Set<string>();
   private initializedDoc = false;
 
   private getDocAndView() {
@@ -156,7 +211,9 @@ class SurveyCadSyncController {
   async ensureDocumentInitialized(): Promise<boolean> {
     const ctx = this.getDocAndView();
     if (!ctx) return false;
-    const hasLayoutView = Boolean((ctx.view as unknown as { activeLayoutView?: unknown }).activeLayoutView);
+    const hasLayoutView = Boolean(
+      (ctx.view as unknown as { activeLayoutView?: unknown }).activeLayoutView
+    );
     if (this.initializedDoc && hasLayoutView) return true;
     try {
       const buf = new TextEncoder().encode(BLANK_METRIC_DXF).buffer;
@@ -175,6 +232,7 @@ class SurveyCadSyncController {
     const ctx = this.getDocAndView();
     if (!ctx) {
       this.managedEntities = [];
+      this.managedIds.clear();
       return;
     }
     const { view } = ctx;
@@ -191,10 +249,12 @@ class SurveyCadSyncController {
       }
     }
     this.managedEntities = [];
+    this.managedIds.clear();
   }
 
   resetTrackedReferencesOnly(): void {
     this.managedEntities = [];
+    this.managedIds.clear();
   }
 
   ensureLayer(layerName: string, hexColor: string, isOn: boolean): void {
@@ -225,24 +285,41 @@ class SurveyCadSyncController {
   }
 
   /**
-   * Re-renders all COGO points and optional boundary polyline into the active MLightCAD modelSpace.
+   * Re-renders all COGO points, boundary polyline, and Phase 2 ANATI cadastral overlays
+   * (RUMBOS, AREA, CUADRO DE DATOS DE CAMPO, LOTES) into MLightCAD modelSpace.
    */
   syncSurveyEntities(params: {
     points: CogoPoint[];
     groups: PointGroup[];
     boundary: BoundaryLink | null;
     display: SurveyDisplayOptions;
+    cadastral?: CadastralState;
+    parcelMetrics?: PolygonMetrics | null;
+    projectName?: string;
+    utmZone?: 17 | 18;
     autoZoom?: boolean;
   }): void {
     const ctx = this.getDocAndView();
     if (!ctx) return;
 
     const { doc, view, db } = ctx;
-    const { points, groups, boundary, display, autoZoom = false } = params;
+    const {
+      points,
+      groups,
+      boundary,
+      display,
+      cadastral,
+      parcelMetrics,
+      projectName = 'POLIGONO',
+      utmZone = 17,
+      autoZoom = false
+    } = params;
 
     this.clearManagedEntities();
 
-    if (points.length === 0 && (!boundary || boundary.points.length < 2)) {
+    const hasBoundary = Boolean(boundary && boundary.points.length >= 2);
+    const hasLots = Boolean(cadastral?.lotDivision && cadastral.lotDivision.lots.length > 0);
+    if (points.length === 0 && !hasBoundary && !hasLots) {
       return;
     }
 
@@ -250,11 +327,11 @@ class SurveyCadSyncController {
     for (const grp of groups) {
       this.ensureLayer(grp.layerName, grp.color, grp.visible);
     }
-    if (boundary && boundary.points.length >= 2) {
-      this.ensureLayer('TOPO_LINDERO', boundary.color || '#f59e0b', display.showBoundary);
+    if (hasBoundary) {
+      this.ensureLayer('TOPO_LINDERO', boundary!.color || '#f59e0b', display.showBoundary);
     }
 
-    // Compute coordinate spread to size markers & labels ergonomically (works for UTM or local!)
+    // Compute coordinate spread to size markers, labels & ANATI table ergonomically (UTM or local)
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -281,6 +358,7 @@ class SurveyCadSyncController {
     const modelSpace = db.tables.blockTable.modelSpace;
     const batch: AcDbEntity[] = [];
 
+    // 1. COGO Points
     for (const a of assignments) {
       const pt = a.point;
       const grp = a.ownerGroup;
@@ -289,12 +367,10 @@ class SurveyCadSyncController {
       const d = r * 1.45;
       const th = baseScale * 0.72 * (grp.markerScale || 1);
 
-      // Center circle marker
       const circle = new AcDbCircle(new AcGePoint3d(pt.e, pt.n, 0), r);
       circle.layer = layer;
       batch.push(circle);
 
-      // Diagonal X cross (classic Civil 3D COGO point marker)
       const cross1 = new AcDbLine(
         new AcGePoint3d(pt.e - d, pt.n - d, 0),
         new AcGePoint3d(pt.e + d, pt.n + d, 0)
@@ -309,7 +385,6 @@ class SurveyCadSyncController {
       cross2.layer = layer;
       batch.push(cross2);
 
-      // Text labels (#, Z, DESC)
       if (grp.showLabels) {
         const lx = pt.e + r * 2.0;
         let ly = pt.n + th * 0.55;
@@ -345,15 +420,246 @@ class SurveyCadSyncController {
       }
     }
 
-    // Optional boundary polyline (from calculos.ricardosanjur.com or Demo MOJ perimeter)
-    if (boundary && boundary.points.length >= 2) {
+    // 2. Active Boundary Polyline (TOPO_LINDERO)
+    if (hasBoundary) {
       const poly = new AcDbPolyline();
-      boundary.points.forEach((bp, idx) => {
+      boundary!.points.forEach((bp, idx) => {
         poly.addVertexAt(idx, new AcGePoint2d(bp.e, bp.n));
       });
-      poly.closed = boundary.closed;
+      poly.closed = boundary!.closed;
       poly.layer = 'TOPO_LINDERO';
       batch.push(poly);
+    }
+
+    // 3. Phase 2 ANATI Cadastral Overlays (RUMBOS, AREA, LOTES, CUADRO)
+    const activeMetrics = parcelMetrics && parcelMetrics.legs.length > 0 ? parcelMetrics : null;
+
+    if (cadastral && activeMetrics) {
+      // 3a. RUMBOS Y DISTANCIAS (TOPO_RUMBOS_DIST)
+      if (cadastral.showBearings) {
+        this.ensureLayer('TOPO_RUMBOS_DIST', '#38bdf8', true);
+        const legTh = baseScale * 0.78;
+        const offsetOut = legTh * 1.45;
+        const offsetIn = legTh * 1.15;
+
+        for (const leg of activeMetrics.legs) {
+          if (leg.dist < 0.05) continue;
+          // Bearing outside the polygon edge, distance inside (or slightly below)
+          const bx = leg.midE + leg.outNx * offsetOut;
+          const by = leg.midN + leg.outNy * offsetOut;
+          batch.push(
+            createAlignedText({
+              text: leg.bearingText,
+              x: bx,
+              y: by,
+              height: legTh,
+              layer: 'TOPO_RUMBOS_DIST',
+              rotationRad: leg.textRotationRad,
+              hMode: AcDbTextHorizontalMode.CENTER,
+              vMode: AcDbTextVerticalMode.MIDDLE
+            })
+          );
+
+          const dx = leg.midE - leg.outNx * offsetIn;
+          const dy = leg.midN - leg.outNy * offsetIn;
+          batch.push(
+            createAlignedText({
+              text: `${leg.dist.toFixed(2)} m`,
+              x: dx,
+              y: dy,
+              height: legTh * 0.88,
+              layer: 'TOPO_RUMBOS_DIST',
+              rotationRad: leg.textRotationRad,
+              hMode: AcDbTextHorizontalMode.CENTER,
+              vMode: AcDbTextVerticalMode.MIDDLE
+            })
+          );
+        }
+      }
+
+      // 3b. AREA EN CENTROIDE (TOPO_AREA_CENTRO)
+      if (cadastral.showAreaLabel && activeMetrics.closed && activeMetrics.areaM2 > 0) {
+        this.ensureLayer('TOPO_AREA_CENTRO', '#fbbf24', true);
+        const cx = activeMetrics.centroid.e;
+        const cy = activeMetrics.centroid.n;
+        const thTitle = baseScale * 1.15;
+        const thSub = baseScale * 0.86;
+        const hasVisibleLots = Boolean(cadastral.showLots && hasLots);
+        // If subdivided lots are visible, lift the main parcel title slightly so it doesn't collide
+        const yOffset = hasVisibleLots ? activeMetrics.bounds.maxN - cy + thTitle * 3.5 : 0;
+
+        batch.push(
+          createAlignedText({
+            text: projectName.toUpperCase(),
+            x: cx,
+            y: cy + yOffset + thTitle * 1.45,
+            height: thTitle,
+            layer: 'TOPO_AREA_CENTRO',
+            hMode: AcDbTextHorizontalMode.CENTER,
+            vMode: AcDbTextVerticalMode.MIDDLE
+          })
+        );
+        batch.push(
+          createAlignedText({
+            text: `AREA = ${formatNumber(activeMetrics.areaM2, 2)} m2`,
+            x: cx,
+            y: cy + yOffset,
+            height: thSub,
+            layer: 'TOPO_AREA_CENTRO',
+            hMode: AcDbTextHorizontalMode.CENTER,
+            vMode: AcDbTextVerticalMode.MIDDLE
+          })
+        );
+        batch.push(
+          createAlignedText({
+            text: formatAnatiArea(activeMetrics.areaM2, true),
+            x: cx,
+            y: cy + yOffset - thSub * 1.55,
+            height: thSub * 0.92,
+            layer: 'TOPO_AREA_CENTRO',
+            hMode: AcDbTextHorizontalMode.CENTER,
+            vMode: AcDbTextVerticalMode.MIDDLE
+          })
+        );
+        batch.push(
+          createAlignedText({
+            text: `PERIM = ${formatNumber(activeMetrics.perimeter, 2)} m`,
+            x: cx,
+            y: cy + yOffset - thSub * 3.0,
+            height: thSub * 0.84,
+            layer: 'TOPO_AREA_CENTRO',
+            hMode: AcDbTextHorizontalMode.CENTER,
+            vMode: AcDbTextVerticalMode.MIDDLE
+          })
+        );
+      }
+
+      // 3c. SUBDIVISIÓN / LOTEO (TOPO_LOTES + TOPO_LOTES_LBL)
+      if (cadastral.showLots && cadastral.lotDivision && cadastral.lotDivision.lots.length > 0) {
+        this.ensureLayer('TOPO_LOTES', '#f472b6', true);
+        this.ensureLayer('TOPO_LOTES_LBL', '#fbcfe8', true);
+
+        const lotDiv = cadastral.lotDivision;
+        const lotTh = baseScale * 0.9;
+
+        // Draw each lot closed polyline and centroid label
+        for (const lot of lotDiv.lots) {
+          const verts = lot.metrics.vertices;
+          if (verts.length < 3) continue;
+          const lotPoly = new AcDbPolyline();
+          verts.forEach((v, idx) => lotPoly.addVertexAt(idx, new AcGePoint2d(v.e, v.n)));
+          lotPoly.closed = true;
+          lotPoly.layer = 'TOPO_LOTES';
+          batch.push(lotPoly);
+
+          const lc = lot.metrics.centroid;
+          batch.push(
+            createAlignedText({
+              text: lot.name,
+              x: lc.e,
+              y: lc.n + lotTh * 1.1,
+              height: lotTh,
+              layer: 'TOPO_LOTES_LBL',
+              hMode: AcDbTextHorizontalMode.CENTER,
+              vMode: AcDbTextVerticalMode.MIDDLE
+            })
+          );
+          batch.push(
+            createAlignedText({
+              text: `${formatNumber(lot.metrics.areaM2, 2)} m2`,
+              x: lc.e,
+              y: lc.n - lotTh * 0.2,
+              height: lotTh * 0.82,
+              layer: 'TOPO_LOTES_LBL',
+              hMode: AcDbTextHorizontalMode.CENTER,
+              vMode: AcDbTextVerticalMode.MIDDLE
+            })
+          );
+          batch.push(
+            createAlignedText({
+              text: formatAnatiArea(lot.metrics.areaM2, true),
+              x: lc.e,
+              y: lc.n - lotTh * 1.4,
+              height: lotTh * 0.72,
+              layer: 'TOPO_LOTES_LBL',
+              hMode: AcDbTextHorizontalMode.CENTER,
+              vMode: AcDbTextVerticalMode.MIDDLE
+            })
+          );
+
+          // Optional bearings on every subdivided lot leg
+          if (cadastral.showLotBearings) {
+            const subTh = baseScale * 0.6;
+            for (const leg of lot.metrics.legs) {
+              if (leg.dist < 0.2) continue;
+              const bx = leg.midE - leg.outNx * (subTh * 1.3);
+              const by = leg.midN - leg.outNy * (subTh * 1.3);
+              batch.push(
+                createAlignedText({
+                  text: `${leg.bearingText} (${leg.dist.toFixed(2)}m)`,
+                  x: bx,
+                  y: by,
+                  height: subTh,
+                  layer: 'TOPO_LOTES_LBL',
+                  rotationRad: leg.textRotationRad,
+                  hMode: AcDbTextHorizontalMode.CENTER,
+                  vMode: AcDbTextVerticalMode.MIDDLE
+                })
+              );
+            }
+          }
+        }
+
+        // Mark cut vertices with small diamond/circle on TOPO_LOTES
+        const cutR = baseScale * 0.38;
+        for (const cv of lotDiv.cutVertices) {
+          const cCirc = new AcDbCircle(new AcGePoint3d(cv.e, cv.n, 0), cutR);
+          cCirc.layer = 'TOPO_LOTES';
+          batch.push(cCirc);
+          batch.push(
+            createAlignedText({
+              text: cv.id,
+              x: cv.e + cutR * 1.8,
+              y: cv.n + cutR * 1.2,
+              height: baseScale * 0.65,
+              layer: 'TOPO_LOTES_LBL'
+            })
+          );
+        }
+      }
+
+      // 3d. CUADRO DE DATOS DE CAMPO ANATI (TOPO_CUADRO_DATOS + TOPO_CUADRO_TEXTO)
+      if (cadastral.showTable) {
+        let tableMetrics = activeMetrics;
+        let tableTitle = projectName;
+        if (cadastral.tableTarget !== 'main' && cadastral.lotDivision) {
+          const foundLot = cadastral.lotDivision.lots.find((l) => l.id === cadastral.tableTarget);
+          if (foundLot) {
+            tableMetrics = foundLot.metrics;
+            tableTitle = `${projectName} · ${foundLot.name}`;
+          }
+        }
+
+        this.ensureLayer('TOPO_CUADRO_DATOS', '#cbd5e1', true);
+        this.ensureLayer('TOPO_CUADRO_TEXTO', '#f8fafc', true);
+
+        const tblTh = baseScale * 0.68;
+        const anchorE =
+          cadastral.tableAnchor?.e ??
+          activeMetrics.bounds.maxE + Math.max(span * 0.16, tblTh * 12);
+        const anchorN = cadastral.tableAnchor?.n ?? activeMetrics.bounds.maxN;
+
+        const tableEntities = buildCadAnatiTableEntities({
+          metrics: tableMetrics,
+          title: tableTitle,
+          utmZone,
+          anchorE,
+          anchorN,
+          textHeight: tblTh,
+          includeAzimuth: cadastral.showAzimuthInTable
+        });
+        batch.push(...tableEntities);
+      }
     }
 
     for (const ent of batch) {
@@ -361,17 +667,88 @@ class SurveyCadSyncController {
     }
     view.addEntity(batch);
     this.managedEntities = batch;
+    this.managedIds = new Set(batch.map((e) => e.objectId).filter(Boolean));
 
     // Re-apply visibility for each group layer after adding entities
     for (const grp of groups) {
       doc.layerStore.setLayerOn(grp.layerName, grp.visible);
     }
-    if (boundary && boundary.points.length >= 2) {
+    if (hasBoundary) {
       doc.layerStore.setLayerOn('TOPO_LINDERO', display.showBoundary);
     }
 
     if (autoZoom) {
       this.zoomToPoints(points, boundary);
+    }
+  }
+
+  /**
+   * Lists all polylines (AcDbPolyline / AcDb2dPolyline) in modelSpace, prioritizing
+   * user-drawn or imported DWG/DXF polylines so ANATI tools can analyze them directly.
+   */
+  listDrawingPolylines(): CadPolylineInfo[] {
+    const ctx = this.getDocAndView();
+    if (!ctx) return [];
+    const results: CadPolylineInfo[] = [];
+    const modelSpace = ctx.db.tables.blockTable.modelSpace;
+    const it = modelSpace.newIterator();
+
+    for (const ent of it) {
+      const info = extractPolylineInfoFromEntity(ent);
+      if (info && info.vertexCount >= 2) {
+        results.push(info);
+      }
+    }
+    return results;
+  }
+
+  /**
+   * Reads the first selected polyline from MLightCAD's active selectionSet (if user clicked
+   * a polyline on the canvas), or falls back to the first non-managed polyline in the drawing.
+   */
+  getSelectedPolyline(): { polyline: CadPolylineInfo | null; fromSelection: boolean } {
+    const ctx = this.getDocAndView();
+    if (!ctx) return { polyline: null, fromSelection: false };
+    const modelSpace = ctx.db.tables.blockTable.modelSpace;
+
+    // 1. Check active selectionSet first
+    const selIds = ctx.view.selectionSet?.ids || [];
+    for (const id of selIds) {
+      const ent = modelSpace.getIdAt(id);
+      if (!ent) continue;
+      const info = extractPolylineInfoFromEntity(ent);
+      if (info && info.vertexCount >= 3) {
+        return { polyline: info, fromSelection: true };
+      }
+    }
+
+    // 2. Fallback: look for the largest non-managed closed polyline in an opened DWG/DXF or user PLINE
+    const all = this.listDrawingPolylines().filter(
+      (p) => !this.managedIds.has(p.objectId) && p.vertexCount >= 3
+    );
+    if (all.length > 0) {
+      all.sort((a, b) => b.areaM2 - a.areaM2);
+      return { polyline: all[0], fromSelection: false };
+    }
+    return { polyline: null, fromSelection: false };
+  }
+
+  /**
+   * Lets the user click a point on the MLightCAD canvas (e.g. to place the ANATI Cuadro de Datos).
+   */
+  async pickPointOnCanvas(message: string): Promise<{ e: number; n: number } | null> {
+    const ctx = this.getDocAndView();
+    if (!ctx) return null;
+    try {
+      const opts = new AcEdPromptPointOptions(message);
+      const res = await ctx.view.editor.getPoint(opts);
+      if (res.status === AcEdPromptStatus.OK && res.value) {
+        return { e: res.value.x, n: res.value.y };
+      }
+      return null;
+    } catch (err) {
+      console.warn('[cadBridge] pickPointOnCanvas cancelled or failed:', err);
+      return null;
     }
   }
 
@@ -410,6 +787,19 @@ class SurveyCadSyncController {
     const box = new AcGeBox2d(
       new AcGePoint2d(minX - padX, minY - padY),
       new AcGePoint2d(maxX + padX, maxY + padY)
+    );
+    ctx.view.zoomTo(box, 1.08);
+  }
+
+  zoomToBox(bounds: { minE: number; minN: number; maxE: number; maxN: number }, padRatio = 0.22): void {
+    const ctx = this.getDocAndView();
+    if (!ctx) return;
+    if (!(ctx.view as unknown as { activeLayoutView?: unknown }).activeLayoutView) return;
+    const dx = Math.max(bounds.maxE - bounds.minE, 10);
+    const dy = Math.max(bounds.maxN - bounds.minN, 10);
+    const box = new AcGeBox2d(
+      new AcGePoint2d(bounds.minE - dx * padRatio, bounds.minN - dy * padRatio),
+      new AcGePoint2d(bounds.maxE + dx * padRatio, bounds.maxN + dy * padRatio)
     );
     ctx.view.zoomTo(box, 1.08);
   }
@@ -486,6 +876,232 @@ class SurveyCadSyncController {
       console.warn('[cadBridge] executeCadCommand warning:', err);
     }
   }
+}
+
+function extractPolylineInfoFromEntity(ent: AcDbEntity): CadPolylineInfo | null {
+  const vertices: CadastralVertex[] = [];
+  let closed = false;
+
+  if (ent instanceof AcDbPolyline) {
+    const n = ent.numberOfVertices;
+    for (let i = 0; i < n; i++) {
+      const p = ent.getPoint2dAt(i);
+      vertices.push({ id: String(i + 1), e: p.x, n: p.y, z: ent.elevation || 0 });
+    }
+    closed = ent.closed;
+  } else if (ent instanceof AcDb2dPolyline) {
+    const pts = (ent as unknown as { vertices?: Array<{ x: number; y: number; z?: number }> })
+      .vertices;
+    if (Array.isArray(pts)) {
+      pts.forEach((p, idx) => {
+        vertices.push({ id: String(idx + 1), e: p.x, n: p.y, z: p.z || 0 });
+      });
+    }
+    closed = Boolean((ent as unknown as { closed?: boolean }).closed);
+  } else {
+    return null;
+  }
+
+  if (vertices.length < 2) return null;
+  const metrics = analyzePolygon(vertices, closed || vertices.length >= 3, 0);
+  return {
+    objectId: ent.objectId,
+    layer: ent.layer || '0',
+    closed: closed || metrics.vertices.length >= 3,
+    vertexCount: metrics.vertices.length,
+    areaM2: metrics.areaM2,
+    perimeter: metrics.perimeter,
+    vertices: metrics.vertices
+  };
+}
+
+/**
+ * Generates crisp vector geometry (grid lines + aligned text) for the official ANATI Panama
+ * Field Data Table ("CUADRO DE DATOS DE CAMPO") inside Model Space.
+ */
+function buildCadAnatiTableEntities(params: {
+  metrics: PolygonMetrics;
+  title: string;
+  utmZone: 17 | 18;
+  anchorE: number;
+  anchorN: number;
+  textHeight: number;
+  includeAzimuth: boolean;
+}): AcDbEntity[] {
+  const { metrics, title, utmZone, anchorE, anchorN, textHeight: th, includeAzimuth } = params;
+  const ents: AcDbEntity[] = [];
+  const gridLayer = 'TOPO_CUADRO_DATOS';
+  const txtLayer = 'TOPO_CUADRO_TEXTO';
+
+  const cols = includeAzimuth
+    ? [
+        { label: 'EST.', w: th * 5.2 },
+        { label: 'P.V.', w: th * 5.2 },
+        { label: 'RUMBO', w: th * 15.8 },
+        { label: 'AZIMUT', w: th * 12.2 },
+        { label: 'DIST (m)', w: th * 9.8 },
+        { label: 'NORTE (Y)', w: th * 13.0 },
+        { label: 'ESTE (X)', w: th * 13.0 }
+      ]
+    : [
+        { label: 'EST.', w: th * 5.4 },
+        { label: 'P.V.', w: th * 5.4 },
+        { label: 'RUMBO', w: th * 16.2 },
+        { label: 'DIST (m)', w: th * 10.2 },
+        { label: 'NORTE (Y)', w: th * 13.4 },
+        { label: 'ESTE (X)', w: th * 13.4 }
+      ];
+
+  const totalW = cols.reduce((s, c) => s + c.w, 0);
+  const titleH = th * 3.1;
+  const subH = th * 2.0;
+  const hdrH = th * 2.4;
+  const rowH = th * 2.15;
+  const footerH = th * 3.2;
+
+  const x0 = anchorE;
+  const x1 = anchorE + totalW;
+  const yTop = anchorN;
+  const yAfterTitle = yTop - titleH;
+  const yAfterSub = yAfterTitle - subH;
+  const yAfterHdr = yAfterSub - hdrH;
+  const yAfterRows = yAfterHdr - metrics.legs.length * rowH;
+  const yBottom = yAfterRows - footerH;
+
+  const addLine = (ax: number, ay: number, bx: number, by: number) => {
+    const l = new AcDbLine(new AcGePoint3d(ax, ay, 0), new AcGePoint3d(bx, by, 0));
+    l.layer = gridLayer;
+    ents.push(l);
+  };
+
+  // Outer rectangle
+  const outer = new AcDbPolyline();
+  outer.addVertexAt(0, new AcGePoint2d(x0, yTop));
+  outer.addVertexAt(1, new AcGePoint2d(x1, yTop));
+  outer.addVertexAt(2, new AcGePoint2d(x1, yBottom));
+  outer.addVertexAt(3, new AcGePoint2d(x0, yBottom));
+  outer.closed = true;
+  outer.layer = gridLayer;
+  ents.push(outer);
+
+  // Horizontal structural dividers
+  addLine(x0, yAfterTitle, x1, yAfterTitle);
+  addLine(x0, yAfterSub, x1, yAfterSub);
+  addLine(x0, yAfterHdr, x1, yAfterHdr);
+  addLine(x0, yAfterRows, x1, yAfterRows);
+
+  // Title & Subtitle (auto-fitted to stay strictly inside the table frame)
+  const titleStr = `CUADRO DE DATOS - ${title.toUpperCase()}`;
+  const titleTextH = Math.min(th * 1.05, (totalW * 0.9) / Math.max(titleStr.length * 0.72, 1));
+  ents.push(
+    createAlignedText({
+      text: titleStr,
+      x: (x0 + x1) / 2,
+      y: yTop - titleH / 2,
+      height: titleTextH,
+      layer: txtLayer,
+      hMode: AcDbTextHorizontalMode.CENTER,
+      vMode: AcDbTextVerticalMode.MIDDLE
+    })
+  );
+  const subStr = `SISTEMA WGS84 UTM ZONA ${utmZone}N  |  UNIDADES: METROS`;
+  const subTextH = Math.min(th * 0.78, (totalW * 0.9) / Math.max(subStr.length * 0.72, 1));
+  ents.push(
+    createAlignedText({
+      text: subStr,
+      x: (x0 + x1) / 2,
+      y: yAfterTitle - subH / 2,
+      height: subTextH,
+      layer: txtLayer,
+      hMode: AcDbTextHorizontalMode.CENTER,
+      vMode: AcDbTextVerticalMode.MIDDLE
+    })
+  );
+
+  // Column headers & vertical dividers
+  let colX = x0;
+  for (let c = 0; c < cols.length; c++) {
+    const col = cols[c];
+    if (c > 0) {
+      addLine(colX, yAfterSub, colX, yAfterRows);
+    }
+    ents.push(
+      createAlignedText({
+        text: col.label,
+        x: colX + col.w / 2,
+        y: yAfterSub - hdrH / 2,
+        height: th * 0.88,
+        layer: txtLayer,
+        hMode: AcDbTextHorizontalMode.CENTER,
+        vMode: AcDbTextVerticalMode.MIDDLE
+      })
+    );
+    colX += col.w;
+  }
+
+  // Data rows (1 per leg)
+  for (let i = 0; i < metrics.legs.length; i++) {
+    const leg = metrics.legs[i];
+    const rowTop = yAfterHdr - i * rowH;
+    const rowMid = rowTop - rowH / 2;
+    if (i > 0) {
+      addLine(x0, rowTop, x1, rowTop);
+    }
+
+    const cells = includeAzimuth
+      ? [
+          leg.fromId,
+          leg.toId,
+          leg.bearingText,
+          leg.azimuthText,
+          leg.dist.toFixed(2),
+          leg.from.n.toFixed(3),
+          leg.from.e.toFixed(3)
+        ]
+      : [
+          leg.fromId,
+          leg.toId,
+          leg.bearingText,
+          leg.dist.toFixed(2),
+          leg.from.n.toFixed(3),
+          leg.from.e.toFixed(3)
+        ];
+
+    let cx = x0;
+    for (let c = 0; c < cols.length; c++) {
+      ents.push(
+        createAlignedText({
+          text: cells[c],
+          x: cx + cols[c].w / 2,
+          y: rowMid,
+          height: th * 0.82,
+          layer: txtLayer,
+          hMode: AcDbTextHorizontalMode.CENTER,
+          vMode: AcDbTextVerticalMode.MIDDLE
+        })
+      );
+      cx += cols[c].w;
+    }
+  }
+
+  // Footer summary (auto-fitted inside table width)
+  const areaLine = metrics.closed
+    ? `AREA: ${formatNumber(metrics.areaM2, 2)} m2 (${formatAnatiArea(metrics.areaM2, true)}) | PERIM: ${formatNumber(metrics.perimeter, 2)} m`
+    : `POLIGONAL ABIERTA | LONGITUD TOTAL: ${formatNumber(metrics.perimeter, 2)} m`;
+  const footerTextH = Math.min(th * 0.84, (totalW * 0.92) / Math.max(areaLine.length * 0.72, 1));
+  ents.push(
+    createAlignedText({
+      text: areaLine,
+      x: (x0 + x1) / 2,
+      y: yAfterRows - footerH / 2,
+      height: footerTextH,
+      layer: txtLayer,
+      hMode: AcDbTextHorizontalMode.CENTER,
+      vMode: AcDbTextVerticalMode.MIDDLE
+    })
+  );
+
+  return ents;
 }
 
 export const surveyCad = new SurveyCadSyncController();
