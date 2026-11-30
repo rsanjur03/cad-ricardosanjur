@@ -1,13 +1,17 @@
 import type {
+  AlignmentModel,
   BoundaryLink,
   CadastralState,
+  CivilState,
   CogoPoint,
+  LongitudinalProfile,
   PointGroup,
   PolygonMetrics,
   SpotElevationMarker,
   SurfaceModel,
   SurfaceSettings,
-  SurveyDisplayOptions
+  SurveyDisplayOptions,
+  VolumeResult
 } from '@/types/survey';
 import { evaluatePointAssignments } from '@/services/pointGroupEngine';
 import { formatAnatiArea, formatNumber } from '@/services/cadastralEngine';
@@ -81,6 +85,10 @@ export function buildSurveyDxf(params: {
   surface?: SurfaceModel | null;
   surfaceSettings?: SurfaceSettings;
   spotElevations?: SpotElevationMarker[];
+  alignment?: AlignmentModel | null;
+  profile?: LongitudinalProfile | null;
+  volumeResult?: VolumeResult | null;
+  civil?: CivilState;
   projectName?: string;
   utmZone?: 17 | 18;
   onlyVisible?: boolean;
@@ -95,6 +103,10 @@ export function buildSurveyDxf(params: {
     surface = null,
     surfaceSettings,
     spotElevations = [],
+    alignment = null,
+    profile = null,
+    volumeResult = null,
+    civil,
     projectName = 'POLIGONO',
     utmZone = 17,
     onlyVisible = true
@@ -178,6 +190,21 @@ export function buildSurveyDxf(params: {
     }
     if (spotElevations.length > 0) {
       layerMap.set('TOPO_COTAS_INTERP', { color: '#2dd4bf', isOff: false });
+    }
+    if (civil?.showVolumeMap && volumeResult?.mode === 'pad') {
+      layerMap.set('TOPO_VOL_CORTE', { color: '#ef4444', isOff: false });
+      layerMap.set('TOPO_VOL_RELLENO', { color: '#22c55e', isOff: false });
+    }
+  }
+  if (alignment && civil?.showAlignment && alignment.vertices.length >= 2) {
+    layerMap.set('TOPO_EJE', { color: '#ef4444', isOff: false });
+    if (civil.showStations) {
+      layerMap.set('TOPO_EJE_EST', { color: '#fca5a5', isOff: false });
+    }
+    if (profile && civil.showProfileInCad) {
+      layerMap.set('TOPO_PERFIL', { color: '#38bdf8', isOff: false });
+      layerMap.set('TOPO_PERFIL_TN', { color: '#22c55e', isOff: false });
+      layerMap.set('TOPO_PERFIL_RAS', { color: '#f472b6', isOff: false });
     }
   }
 
@@ -709,6 +736,117 @@ export function buildSurveyDxf(params: {
           `Z=${sp.z.toFixed(2)} (${sp.slopePct.toFixed(1)}%)`
         );
       }
+    }
+
+    if (civil?.showVolumeMap && volumeResult?.mode === 'pad' && volumeResult.triangleStates) {
+      for (let i = 0; i < surface.triangles.length; i++) {
+        const state = volumeResult.triangleStates[i];
+        if (!state) continue;
+        const tri = surface.triangles[i];
+        emitPolyline(
+          state === 'cut' ? 'TOPO_VOL_CORTE' : 'TOPO_VOL_RELLENO',
+          [surface.vertices[tri.a], surface.vertices[tri.b], surface.vertices[tri.c]],
+          true
+        );
+      }
+    }
+  }
+
+  // 5. Phase 4: Alignment, Stationing & Longitudinal Profile
+  if (alignment && civil?.showAlignment && alignment.vertices.length >= 2) {
+    emitPolyline('TOPO_EJE', alignment.vertices, false);
+
+    if (civil.showStations) {
+      const tickHalf = baseScale * 1.1;
+      const estTh = baseScale * 0.68;
+      for (const tk of alignment.ticks) {
+        const h = tk.isMajor || tk.isPi ? tickHalf * 1.35 : tickHalf;
+        emitLine(
+          'TOPO_EJE_EST',
+          tk.e - tk.nx * h,
+          tk.n - tk.ny * h,
+          0,
+          tk.e + tk.nx * h,
+          tk.n + tk.ny * h,
+          0
+        );
+        emitText(
+          'TOPO_EJE_EST',
+          tk.e + tk.nx * (h + estTh * 1.6),
+          tk.n + tk.ny * (h + estTh * 1.6),
+          0,
+          tk.isMajor || tk.isPi ? estTh * 1.08 : estTh * 0.92,
+          tk.label,
+          tk.rotationDeg,
+          1,
+          2
+        );
+      }
+    }
+
+    if (profile && civil.showProfileInCad && profile.samples.length >= 2) {
+      const exag = Math.max(1, civil.profileExaggeration || 5);
+      const zMinGrid = Math.floor(profile.minZ - 1);
+      const zMaxGrid = Math.ceil(profile.maxZ + 1);
+      const zSpan = Math.max(2, zMaxGrid - zMinGrid);
+      const len = Math.max(10, alignment.totalLength);
+      const chartH = zSpan * exag;
+      const x0 = minX;
+      const y0 = minY - Math.max(span * 0.45, 35);
+      const x1 = x0 + len;
+      const y1 = y0 + chartH;
+      const pTh = baseScale * 0.64;
+
+      emitPolyline(
+        'TOPO_PERFIL',
+        [
+          { e: x0, n: y0 },
+          { e: x1, n: y0 },
+          { e: x1, n: y1 },
+          { e: x0, n: y1 }
+        ],
+        true
+      );
+      emitText(
+        'TOPO_PERFIL',
+        (x0 + x1) / 2,
+        y1 + pTh * 2.2,
+        0,
+        pTh * 1.15,
+        `PERFIL LONGITUDINAL - ${alignment.name.toUpperCase()} (V:H=${exag}:1 | RASANTE ${profile.designGradePct.toFixed(2)}%)`,
+        0,
+        1,
+        2
+      );
+
+      const zStep = zSpan <= 6 ? 1 : zSpan <= 16 ? 2 : 5;
+      for (let z = zMinGrid; z <= zMaxGrid; z += zStep) {
+        const y = y0 + (z - zMinGrid) * exag;
+        emitLine('TOPO_PERFIL', x0, y, 0, x1, y, 0);
+        emitText('TOPO_PERFIL', x0 - pTh * 1.2, y, 0, pTh * 0.82, z.toFixed(1), 0, 2, 2);
+      }
+      for (const tk of alignment.ticks) {
+        const x = x0 + (tk.station - alignment.startStation);
+        emitLine('TOPO_PERFIL', x, y0, 0, x, y1, 0);
+        emitText('TOPO_PERFIL', x, y0 - pTh * 1.8, 0, pTh * 0.78, tk.label, 0, 1, 2);
+      }
+
+      const tnPts = profile.samples
+        .filter((s) => s.terrainZ !== null)
+        .map((s) => ({
+          e: x0 + (s.station - alignment.startStation),
+          n: y0 + ((s.terrainZ as number) - zMinGrid) * exag
+        }));
+      if (tnPts.length >= 2) emitPolyline('TOPO_PERFIL_TN', tnPts, false);
+      emitLine(
+        'TOPO_PERFIL_RAS',
+        x0,
+        y0 + (profile.startDesignZ - zMinGrid) * exag,
+        0,
+        x1,
+        y0 + (profile.endDesignZ - zMinGrid) * exag,
+        0
+      );
     }
   }
 

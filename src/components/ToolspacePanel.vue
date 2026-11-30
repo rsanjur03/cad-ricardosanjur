@@ -8,20 +8,20 @@
       <button class="ts-close" @click="$emit('close')" title="Ocultar Toolspace">✕</button>
     </div>
 
-    <div class="ts-tabs ts-tabs-5">
+    <div class="ts-tabs ts-tabs-6">
       <button
         class="ts-tab"
         :class="{ active: activeTab === 'groups' }"
         @click="activeTab = 'groups'"
       >
-        Grupos <span class="badge">{{ groups.length }}</span>
+        Grupos
       </button>
       <button
         class="ts-tab"
         :class="{ active: activeTab === 'points' }"
         @click="activeTab = 'points'"
       >
-        Puntos <span class="badge">{{ points.length }}</span>
+        Puntos
       </button>
       <button
         class="ts-tab"
@@ -29,9 +29,6 @@
         @click="activeTab = 'catastro'"
       >
         ANATI
-        <span v-if="parcelMetrics && parcelMetrics.legs.length > 0" class="badge badge-anati">
-          {{ parcelMetrics.vertices.length }}
-        </span>
       </button>
       <button
         class="ts-tab"
@@ -39,16 +36,20 @@
         @click="activeTab = 'surface'"
       >
         TIN
-        <span v-if="surface" class="badge badge-tin">
-          {{ surface.stats.triangleCount }}
-        </span>
+      </button>
+      <button
+        class="ts-tab"
+        :class="{ active: activeTab === 'civil' }"
+        @click="activeTab = 'civil'"
+      >
+        Vial
       </button>
       <button
         class="ts-tab"
         :class="{ active: activeTab === 'layers' }"
         @click="activeTab = 'layers'"
       >
-        Capas <span class="badge">{{ cadLayers.length }}</span>
+        Capas
       </button>
     </div>
 
@@ -748,7 +749,284 @@
       </template>
     </div>
 
-    <!-- TAB 5: CAPAS CAD (DWG/DXF) -->
+    <!-- TAB 5: VIALIDAD, PERFILES Y VOLÚMENES (FASE 4) -->
+    <div v-else-if="activeTab === 'civil'" class="ts-body ts-catastro-body">
+      <!-- 1. Alineamiento Horizontal (EJE) -->
+      <div class="cat-box">
+        <div class="cat-box-head">
+          <span class="cat-box-title">Alineamiento (EJE)</span>
+          <span v-if="alignment" class="cat-pill cat-pill-eje">
+            L = {{ alignment.totalLength.toFixed(1) }} m
+          </span>
+        </div>
+
+        <div class="field-group">
+          <label for="eje-source">Fuente del Eje</label>
+          <select
+            id="eje-source"
+            class="ts-select"
+            :value="civil.alignmentSource"
+            @change="$emit('update-civil', { alignmentSource: ($event.target as HTMLSelectElement).value })"
+          >
+            <option value="auto-eje">Automático (Puntos código EJE*)</option>
+            <option value="cad-polyline">Polilínea seleccionada en CAD</option>
+            <option v-for="g in orderedGroups" :key="g.id" :value="g.id">
+              Grupo: {{ g.name }} ({{ matchedCounts[g.id] || 0 }})
+            </option>
+          </select>
+        </div>
+
+        <div class="field-grid-2">
+          <div class="field-group">
+            <label for="eje-interval">Abscisado cada (m)</label>
+            <select
+              id="eje-interval"
+              class="ts-select"
+              :value="civil.stationInterval"
+              @change="$emit('update-civil', { stationInterval: Number(($event.target as HTMLSelectElement).value) })"
+            >
+              <option :value="5">5 m</option>
+              <option :value="10">10 m</option>
+              <option :value="20">20 m (MOP)</option>
+              <option :value="25">25 m</option>
+              <option :value="50">50 m</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="eje-start">Abscisa Inicial (m)</label>
+            <input
+              id="eje-start"
+              type="number"
+              step="10"
+              class="ts-input"
+              :value="civil.startStation"
+              @change="$emit('update-civil', { startStation: Number(($event.target as HTMLInputElement).value) || 0 })"
+            />
+          </div>
+        </div>
+
+        <div class="ts-toolbar">
+          <button class="tbtn tbtn-primary" @click="$emit('build-alignment')">
+            🛣️ {{ alignment ? 'Recalcular Eje' : 'Generar Eje' }}
+          </button>
+          <button v-if="alignment" class="tbtn gact-danger" @click="$emit('clear-alignment')">
+            🗑️
+          </button>
+        </div>
+
+        <template v-if="alignment">
+          <div class="cat-toggles">
+            <label class="ts-check-row">
+              <input
+                type="checkbox"
+                :checked="civil.showAlignment"
+                @change="$emit('update-civil', { showAlignment: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>Mostrar Eje (<code class="layer-code">TOPO_EJE</code>)</span>
+            </label>
+            <label class="ts-check-row">
+              <input
+                type="checkbox"
+                :checked="civil.showStations"
+                @change="$emit('update-civil', { showStations: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>Abscisas 0+000 (<code class="layer-code">TOPO_EJE_EST</code>)</span>
+            </label>
+          </div>
+        </template>
+      </div>
+
+      <!-- 2. Perfil Longitudinal (PERFIL) -->
+      <div class="cat-box">
+        <div class="cat-box-head">
+          <span class="cat-box-title">Perfil Longitudinal</span>
+          <span v-if="profile" class="mono cat-pill">
+            Ras: {{ profile.designGradePct.toFixed(2) }}%
+          </span>
+        </div>
+
+        <div class="ts-toolbar">
+          <button
+            class="tbtn tbtn-primary"
+            :disabled="!alignment"
+            @click="$emit('open-profile')"
+          >
+            📈 Ver Gráfico Perfil
+          </button>
+        </div>
+
+        <label v-if="alignment" class="ts-check-row">
+          <input
+            type="checkbox"
+            :checked="civil.showProfileInCad"
+            @change="$emit('update-civil', { showProfileInCad: ($event.target as HTMLInputElement).checked })"
+          />
+          <span>Dibujar Perfil en CAD (<code class="layer-code">TOPO_PERFIL</code>)</span>
+        </label>
+        <div v-else class="cat-muted">
+          Genera un Alineamiento arriba para extraer el perfil de Terreno Natural (TN) y diseñar la rasante.
+        </div>
+      </div>
+
+      <!-- 3. Volúmenes Corte / Relleno (VOLUMEN) -->
+      <div class="cat-box">
+        <div class="cat-box-head">
+          <span class="cat-box-title">Volúmenes Corte / Relleno</span>
+        </div>
+
+        <div class="filter-pills">
+          <button
+            type="button"
+            class="fpill"
+            :class="{ active: civil.volumeMode === 'pad' }"
+            @click="$emit('update-civil', { volumeMode: 'pad' })"
+          >
+            Plataforma (Z)
+          </button>
+          <button
+            type="button"
+            class="fpill"
+            :class="{ active: civil.volumeMode === 'corridor' }"
+            @click="$emit('update-civil', { volumeMode: 'corridor' })"
+          >
+            Corredor Vial
+          </button>
+        </div>
+
+        <div v-if="!surface" class="cat-muted">
+          Genera primero una <strong>Superficie TIN</strong> (botón 🔺 TIN) para calcular volúmenes exactos en m³.
+          <button class="tbtn tbtn-primary tbtn-xs mt-xs" @click="$emit('build-surface')">
+            🔺 Generar TIN Ahora
+          </button>
+        </div>
+
+        <template v-else>
+          <!-- Modo Plataforma -->
+          <template v-if="civil.volumeMode === 'pad'">
+            <div class="field-grid-2">
+              <div class="field-group">
+                <label for="vol-pad-z">Cota Diseño Z (m)</label>
+                <input
+                  id="vol-pad-z"
+                  type="number"
+                  step="0.05"
+                  class="ts-input"
+                  :value="civil.padDesignZ.toFixed(2)"
+                  @change="$emit('update-civil', { padDesignZ: Number(($event.target as HTMLInputElement).value) })"
+                />
+              </div>
+              <div class="field-group">
+                <label for="vol-pad-slope">Pendiente Plano (%)</label>
+                <input
+                  id="vol-pad-slope"
+                  type="number"
+                  step="0.5"
+                  min="-20"
+                  max="20"
+                  class="ts-input"
+                  :value="civil.padSlopePct"
+                  @change="$emit('update-civil', { padSlopePct: Number(($event.target as HTMLInputElement).value) || 0 })"
+                />
+              </div>
+            </div>
+
+            <div class="ts-toolbar">
+              <button
+                v-if="volumeResult && volumeResult.balanceZ !== null"
+                class="tbtn tbtn-accent"
+                @click="$emit('apply-balance-z')"
+                title="Ajustar Cota Diseño a la cota exacta donde Corte = Relleno"
+              >
+                ⚖️ Cota Balance ({{ volumeResult.balanceZ.toFixed(2) }}m)
+              </button>
+            </div>
+
+            <label class="ts-check-row">
+              <input
+                type="checkbox"
+                :checked="civil.showVolumeMap"
+                @change="$emit('update-civil', { showVolumeMap: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>Mapa Corte/Relleno en CAD (<code class="layer-code">VOL</code>)</span>
+            </label>
+          </template>
+
+          <!-- Modo Corredor Vial -->
+          <template v-else>
+            <div v-if="!alignment" class="cat-muted">
+              Genera un Alineamiento (<code>EJE</code>) arriba para cubicar el corredor vial por secciones transversales.
+            </div>
+            <div v-else class="field-grid-3">
+              <div class="field-group">
+                <label for="vol-w">Ancho (m)</label>
+                <input
+                  id="vol-w"
+                  type="number"
+                  min="2"
+                  max="40"
+                  step="0.5"
+                  class="ts-input"
+                  :value="civil.corridorWidth"
+                  @change="$emit('update-civil', { corridorWidth: Math.max(2, Number(($event.target as HTMLInputElement).value) || 6) })"
+                />
+              </div>
+              <div class="field-group">
+                <label for="vol-cs">Talud C</label>
+                <input
+                  id="vol-cs"
+                  type="number"
+                  min="0.1"
+                  max="5"
+                  step="0.25"
+                  class="ts-input"
+                  :value="civil.cutSlopeH"
+                  @change="$emit('update-civil', { cutSlopeH: Math.max(0.1, Number(($event.target as HTMLInputElement).value) || 1) })"
+                />
+              </div>
+              <div class="field-group">
+                <label for="vol-fs">Talud R</label>
+                <input
+                  id="vol-fs"
+                  type="number"
+                  min="0.1"
+                  max="5"
+                  step="0.25"
+                  class="ts-input"
+                  :value="civil.fillSlopeH"
+                  @change="$emit('update-civil', { fillSlopeH: Math.max(0.1, Number(($event.target as HTMLInputElement).value) || 1.5) })"
+                />
+              </div>
+            </div>
+          </template>
+
+          <!-- Tarjeta de Resultados de Volúmenes -->
+          <div v-if="volumeResult" class="vol-card">
+            <div class="anati-grid">
+              <div class="anati-stat">
+                <span class="anati-lbl">Corte (Excav.)</span>
+                <span class="mono prof-kpi-cut">{{ formatNumber(volumeResult.cutM3, 1) }} m³</span>
+              </div>
+              <div class="anati-stat">
+                <span class="anati-lbl">Relleno (Terrapl.)</span>
+                <span class="mono prof-kpi-fill">{{ formatNumber(volumeResult.fillM3, 1) }} m³</span>
+              </div>
+              <div class="anati-stat">
+                <span class="anati-lbl">Volumen Neto</span>
+                <span class="mono anati-val">
+                  {{ volumeResult.netM3 >= 0 ? '+' : '' }}{{ formatNumber(volumeResult.netM3, 1) }} m³
+                </span>
+              </div>
+              <div class="anati-stat">
+                <span class="anati-lbl">Área Total</span>
+                <span class="mono anati-val">{{ formatNumber(volumeResult.totalAreaM2, 0) }} m²</span>
+              </div>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <!-- TAB 6: CAPAS CAD (DWG/DXF) -->
     <div v-else class="ts-body">
       <div class="ts-toolbar">
         <button class="tbtn" @click="$emit('refresh-layers')">🔄 Actualizar Capas</button>
@@ -791,15 +1069,19 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import type {
+  AlignmentModel,
   CadLayerRow,
   CadastralState,
+  CivilState,
   CogoPoint,
+  LongitudinalProfile,
   PointGroup,
   PolygonMetrics,
   SpotElevationMarker,
   SurfaceModel,
   SurfaceSettings,
-  SurveyDisplayOptions
+  SurveyDisplayOptions,
+  VolumeResult
 } from '@/types/survey';
 import {
   describeGroupFilter,
@@ -807,7 +1089,7 @@ import {
 } from '@/services/pointGroupEngine';
 import { formatNumber } from '@/services/cadastralEngine';
 
-export type ToolspaceTab = 'groups' | 'points' | 'catastro' | 'surface' | 'layers';
+export type ToolspaceTab = 'groups' | 'points' | 'catastro' | 'surface' | 'civil' | 'layers';
 
 const props = defineProps<{
   points: CogoPoint[];
@@ -822,6 +1104,10 @@ const props = defineProps<{
   surface: SurfaceModel | null;
   surfaceSettings: SurfaceSettings;
   spotElevations: SpotElevationMarker[];
+  alignment: AlignmentModel | null;
+  profile: LongitudinalProfile | null;
+  volumeResult: VolumeResult | null;
+  civil: CivilState;
   hasBoundary: boolean;
   activeFileName?: string;
   requestedTab?: ToolspaceTab | null;
@@ -861,6 +1147,11 @@ const emit = defineEmits<{
   (e: 'update-surface-settings', patch: Partial<SurfaceSettings>): void;
   (e: 'pick-spot-elevation'): void;
   (e: 'clear-spot-elevations'): void;
+  (e: 'build-alignment'): void;
+  (e: 'clear-alignment'): void;
+  (e: 'update-civil', patch: Partial<CivilState>): void;
+  (e: 'open-profile'): void;
+  (e: 'apply-balance-z'): void;
   (e: 'update-text-scale', scale: number): void;
   (e: 'toggle-boundary', show: boolean): void;
   (e: 'refresh-layers'): void;

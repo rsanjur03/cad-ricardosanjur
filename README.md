@@ -2,7 +2,7 @@
 
 Editor CAD Web avanzado de topografía estilo **AutoCAD Civil 3D**, construido sobre **MLightCAD** (`@mlightcad/cad-viewer` + LibreDWG WASM) con Vue 3 + Vite + TypeScript, integrado bidireccionalmente con **[calculos.ricardosanjur.com](https://calculos.ricardosanjur.com/)**.
 
-## Funcionalidades (Fase 1 + Fase 2 Catastro ANATI)
+## Funcionalidades (Fases 1 a 4 — Suite Civil 3D Web Completa)
 
 - **Motor CAD Nativo en el Navegador (WebGL + WASM)**:
   - Abre archivos **`.DWG`** (vía LibreDWG WebAssembly) y **`.DXF`** directamente en el navegador sin subir archivos a ningún servidor.
@@ -24,6 +24,11 @@ Editor CAD Web avanzado de topografía estilo **AutoCAD Civil 3D**, construido s
       - **Curvas de Nivel Maestras y Secundarias** encadenadas en polilíneas continuas con suavizado opcional Chaikin y etiquetas rotadas de cota (`TOPO_TIN`, `TOPO_CURVAS_MENOR`, `TOPO_CURVAS_MAYOR`, `TOPO_CURVAS_LBL`).
       - **Análisis 3D y Consulta de Cota (`COTA`)**: área 2D/3D, pendientes media/máxima (`%`), y herramienta interactiva para hacer clic en el CAD e interpolar cota baricéntrica `Z` y pendiente en cualquier punto del terreno (`TOPO_COTAS_INTERP`).
       - Exportación DXF AC1015 **3D real**: malla TIN como entidades **`3DFACE`** y curvas de nivel como **`LWPOLYLINE` con cota `Z` real (código 38)**.
+    - **Alineamientos, Perfiles Longitudinales y Volúmenes (Fase 4)**:
+      - **Alineamiento Horizontal (`EJE`)**: desde puntos código `EJE*`, cualquier Grupo de Puntos o polilínea CAD seleccionada, con abscisado estándar MOP (`0+000`, `0+020`...) en capas `TOPO_EJE` / `TOPO_EJE_EST`.
+      - **Perfil Longitudinal (`PERFIL`)**: muestrea Terreno Natural (TN) sobre la superficie TIN, diseña rasante editable (inicio/fin/% pendiente), muestra gráfico SVG interactivo con zonas de corte/relleno, exporta a CSV (Excel) y dibuja el perfil vectorial completo en el plano CAD y DXF (`TOPO_PERFIL`, `TOPO_PERFIL_TN`, `TOPO_PERFIL_RAS`).
+      - **Volúmenes Corte / Relleno (`VOLUMEN`)**: cubicación analítica exacta sobre la superficie TIN para **Plataformas horizontales o inclinadas** con cálculo automático de **Cota de Balance (Corte = Relleno)** y mapa de corte/relleno (`TOPO_VOL_CORTE`, `TOPO_VOL_RELLENO`), además de **Corredor Vial por Secciones Transversales** (Método de Áreas Medias con ancho de calzada y taludes).
+      - **Proyectos Locales y Nube VPS Contabo (`PROYECTOS`)**: guardado múltiple en navegador, exportación/importación `.cadpro.json` y cliente de sincronización con cuentas JWT listo para desplegar en Contabo usando `vps-api/` (Docker + Node 22).
     - **Capas CAD**: vista y encendido/apagado en vivo de todas las capas del DWG/DXF y capas `TOPO_*`.
 - **Comandos de Topografía en la Línea de Comandos CAD**:
   - `IMPORTPTS` (alias `IP`, `IMP`) — Abrir importador CSV/TXT (`PENZD`, `PNEZD`, `ENZ`, `NEZ`, `EN`, `NE`).
@@ -35,8 +40,12 @@ Editor CAD Web avanzado de topografía estilo **AutoCAD Civil 3D**, construido s
   - `TIN` (alias `SUPERFICIE`, `SURF`, `DELAUNAY`) — Generar/alternar Superficie TIN Delaunay 3D.
   - `CURVAS` (alias `CN`, `CONTOURS`, `NIVEL`) — Generar/alternar Curvas de Nivel Maestras y Secundarias.
   - `COTA` (alias `SPOT`, `ELEV`) — Interpolar cota Z y pendiente `%` haciendo clic sobre la superficie TIN.
+  - `EJE` (alias `ALINEAMIENTO`, `ALIGN`, `ABSCISAS`) — Generar/alternar Alineamiento Horizontal con abscisado `0+000`.
+  - `PERFIL` (alias `PROFILE`, `RASANTE`) — Abrir visor de Perfil Longitudinal TN vs Rasante.
+  - `VOLUMEN` (alias `VOL`, `TERRACERIA`, `CUBICACION`) — Calcular Volúmenes Corte/Relleno y mapa sobre TIN.
+  - `PROYECTOS` (alias `GUARDAR`, `NUBE`, `CLOUD`) — Abrir Gestor de Proyectos Locales y Nube VPS Contabo.
   - `ZOOMPTS` (alias `ZP`) — Acercar a los puntos COGO visibles.
-  - `EXPORTDXF` (alias `EXD`) — Exportar puntos visibles, lindero, rumbos, cuadro ANATI, lotes, TIN `3DFACE` y curvas 3D a AutoCAD DXF `AC1015`.
+  - `EXPORTDXF` (alias `EXD`) — Exportar todo el proyecto (puntos, ANATI, TIN `3DFACE`, curvas 3D, eje, perfil y volúmenes) a AutoCAD DXF `AC1015`.
   - `TOPODEMO` (alias `TD`) — Cargar levantamiento de muestra UTM 17N Chiriquí (36 puntos).
 - **Puente Bidireccional con `calculos.ricardosanjur.com`**:
   - Recibe polígonos y coordenadas vía enlace comprimido `#p=...` al pulsar **⚡ CAD Pro** en `calculos.ricardosanjur.com`.
@@ -65,5 +74,5 @@ Abre `http://localhost:5175/` en tu navegador. Los workers de MLightCAD (`mtext-
 
 - **Fase 1 (Completada)**: Visor/Editor DWG/DXF + UI Civil 3D + Puntos COGO y Grupos de Puntos + Exportación DXF AC1015 + Puente `calculos.ricardosanjur.com`.
 - **Fase 2 (Completada)**: Herramientas Catastrales ANATI en el CAD (`RUMBOS`, `CUADRO`, `LOTE`, `POLIGONO`) + Tab Catastro en Toolspace + Exportación DXF AC1015 de rumbos, cuadro vectorial y lotes.
-- **Fase 3 (Actual — Completada)**: Superficies TIN (Delaunay), Curvas de Nivel suavizadas, análisis de pendientes, consulta interactiva `COTA` y exportación DXF 3D (`3DFACE` + `LWPOLYLINE` elevadas).
-- **Fase 4**: Alineamientos, Perfiles, Volúmenes y Cuentas/Nube en VPS Contabo.
+- **Fase 3 (Completada)**: Superficies TIN (Delaunay), Curvas de Nivel suavizadas, análisis de pendientes, consulta interactiva `COTA` y exportación DXF 3D (`3DFACE` + `LWPOLYLINE` elevadas).
+- **Fase 4 (Actual — Completada)**: Alineamientos (`EJE`), Perfiles Longitudinales (`PERFIL` SVG + CAD + DXF), Volúmenes Corte/Relleno + Cota de Balance (`VOLUMEN`), Gestor de Proyectos Locales / `.cadpro.json` y Backend Nube VPS Contabo (`vps-api/`).

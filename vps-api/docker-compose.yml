@@ -1,0 +1,17 @@
+services:
+  cadpro-api:
+    build: .
+    container_name: cadpro-vps-api
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      PORT: "8787"
+      DATA_DIR: "/data"
+      ALLOWED_ORIGIN: "https://cad.ricardosanjur.com"
+      JWT_SECRET: "${JWT_SECRET:?Define JWT_SECRET en .env antes de desplegar}"
+    volumes:
+      - cadpro_data:/data
+
+volumes:
+  cadpro_data:

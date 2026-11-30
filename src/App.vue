@@ -6,11 +6,14 @@
       :cadastral="cadastral"
       :has-surface="Boolean(surface)"
       :surface-settings="surfaceSettings"
+      :has-alignment="Boolean(alignment)"
+      :civil="civil"
       :utm-zone="utmZone"
       :visible-count="evalResult.visibleCount"
       :total-count="points.length"
       :active-file-name="activeFileName"
       @open-cad-file="handleOpenCadFile"
+      @open-projects="projectsModalOpen = true"
       @new-drawing="handleNewDrawing"
       @open-import="importModalOpen = true"
       @new-group="openNewGroupModal"
@@ -20,6 +23,9 @@
       @open-loteo="handleOpenLoteo"
       @toggle-tin="handleToggleTin"
       @toggle-curvas="handleToggleCurvas"
+      @toggle-eje="handleToggleEje"
+      @open-perfil="handleOpenPerfil"
+      @open-volumen="handleOpenVolumen"
       @toggle-toolspace="toolspaceOpen = !toolspaceOpen"
       @cycle-labels="cycleLabels"
       @zoom-points="handleZoomPoints"
@@ -44,6 +50,10 @@
         :surface="surface"
         :surface-settings="surfaceSettings"
         :spot-elevations="spotElevations"
+        :alignment="alignment"
+        :profile="profile"
+        :volume-result="volumeResult"
+        :civil="civil"
         :has-boundary="Boolean(boundary && boundary.points.length >= 2)"
         :active-file-name="activeFileName"
         :requested-tab="requestedToolspaceTab"
@@ -80,6 +90,11 @@
         @update-surface-settings="handleUpdateSurfaceSettings"
         @pick-spot-elevation="handlePickSpotElevation"
         @clear-spot-elevations="handleClearSpotElevations"
+        @build-alignment="handleBuildAlignment"
+        @clear-alignment="handleClearAlignment"
+        @update-civil="handleUpdateCivil"
+        @open-profile="handleOpenPerfil"
+        @apply-balance-z="handleApplyBalanceZ"
         @update-text-scale="handleUpdateTextScale"
         @toggle-boundary="handleToggleBoundary"
         @refresh-layers="refreshCadLayers"
@@ -123,6 +138,30 @@
       @apply="handleApplyLots"
     />
 
+    <ProfileModal
+      :open="profileModalOpen"
+      :alignment="alignment"
+      :profile="profile"
+      :civil="civil"
+      @close="profileModalOpen = false"
+      @update-civil="handleUpdateCivil"
+      @insert-in-cad="handleInsertProfileInCad"
+      @export-profile-csv="handleExportProfileCsv"
+    />
+
+    <ProjectsModal
+      :open="projectsModalOpen"
+      :current-project-name="projectName"
+      :local-projects="localProjects"
+      :build-current-record="buildCurrentProjectRecord"
+      @close="projectsModalOpen = false"
+      @save-local="handleSaveLocalProject"
+      @delete-local="handleDeleteLocalProject"
+      @load-project="handleLoadSavedProject"
+      @export-json="handleExportProjectJson"
+      @import-json="handleImportProjectJson"
+    />
+
     <div v-if="toastMessage" class="cad-toast">{{ toastMessage }}</div>
   </div>
 </template>
@@ -140,19 +179,26 @@ import ToolspacePanel, { type ToolspaceTab } from '@/components/ToolspacePanel.v
 import ImportPointsModal from '@/components/ImportPointsModal.vue';
 import PointGroupModal from '@/components/PointGroupModal.vue';
 import LoteoModal from '@/components/LoteoModal.vue';
+import ProfileModal from '@/components/ProfileModal.vue';
+import ProjectsModal from '@/components/ProjectsModal.vue';
 import type {
+  AlignmentModel,
   BoundaryLink,
   CadLayerRow,
   CadastralState,
   CadastralVertex,
+  CivilState,
   CogoPoint,
+  LongitudinalProfile,
   LotSubdivisionResult,
   PointGroup,
   PolygonMetrics,
+  SavedProjectRecord,
   SpotElevationMarker,
   SurfaceModel,
   SurfaceSettings,
-  SurveyDisplayOptions
+  SurveyDisplayOptions,
+  VolumeResult
 } from '@/types/survey';
 import {
   buildGroupLayerName,
@@ -168,6 +214,18 @@ import {
   sampleElevationAt,
   suggestContourInterval
 } from '@/services/surfaceEngine';
+import {
+  buildAlignment,
+  buildLongitudinalProfile,
+  buildProfileCsv,
+  computeCorridorVolume,
+  computePadVolume
+} from '@/services/civilEngine';
+import {
+  deleteLocalProject,
+  loadLocalProjects,
+  saveLocalProject
+} from '@/services/projectStore';
 import { buildSurveyDxf, downloadTextFile } from '@/services/dxfExporter';
 import { decodeProjectFromHash, encodePointsForCalculos } from '@/services/shareBridge';
 import {
@@ -199,8 +257,11 @@ const requestedToolspaceTab = ref<ToolspaceTab | null>(null);
 const importModalOpen = ref(false);
 const groupModalOpen = ref(false);
 const loteoModalOpen = ref(false);
+const profileModalOpen = ref(false);
+const projectsModalOpen = ref(false);
 const editingGroup = ref<PointGroup | null>(null);
 const presetSelectionUids = ref<string[]>([]);
+const localProjects = ref<SavedProjectRecord[]>(loadLocalProjects());
 
 const projectName = ref('Levantamiento_Pro');
 const activeFileName = ref('');
@@ -247,7 +308,59 @@ const surfaceSettings = reactive<SurfaceSettings>({
   clipToBoundary: false
 });
 
+const alignment = ref<AlignmentModel | null>(null);
+const civil = reactive<CivilState>({
+  alignmentSource: 'auto-eje',
+  startStation: 0,
+  stationInterval: 20,
+  showAlignment: true,
+  showStations: true,
+  showProfileInCad: false,
+  profileExaggeration: 5,
+  designStartZ: null,
+  designEndZ: null,
+  volumeMode: 'pad',
+  padDesignZ: 45.5,
+  padSlopePct: 0,
+  padSlopeAzimuth: 0,
+  corridorWidth: 6,
+  cutSlopeH: 1.0,
+  fillSlopeH: 1.5,
+  showVolumeMap: false
+});
+
 const evalResult = computed(() => evaluatePointAssignments(points.value, groups.value));
+
+const profile = computed<LongitudinalProfile | null>(() => {
+  if (!alignment.value) return null;
+  return buildLongitudinalProfile({
+    alignment: alignment.value,
+    surface: surface.value,
+    designStartZ: civil.designStartZ,
+    designEndZ: civil.designEndZ
+  });
+});
+
+const volumeResult = computed<VolumeResult | null>(() => {
+  if (!surface.value) return null;
+  if (civil.volumeMode === 'corridor') {
+    if (!alignment.value || !profile.value) return null;
+    return computeCorridorVolume({
+      alignment: alignment.value,
+      profile: profile.value,
+      surface: surface.value,
+      roadWidth: civil.corridorWidth,
+      cutSlopeH: civil.cutSlopeH,
+      fillSlopeH: civil.fillSlopeH
+    });
+  }
+  return computePadVolume({
+    surface: surface.value,
+    designZ: civil.padDesignZ,
+    slopePct: civil.padSlopePct,
+    slopeAzimuthDeg: civil.padSlopeAzimuth
+  });
+});
 
 const parcelMetrics = computed<PolygonMetrics | null>(() => {
   if (!boundary.value || boundary.value.points.length < 2) return null;
@@ -297,6 +410,10 @@ function syncToCad(autoZoom = false) {
     surface: surface.value,
     surfaceSettings,
     spotElevations: spotElevations.value,
+    alignment: alignment.value,
+    profile: profile.value,
+    volumeResult: volumeResult.value,
+    civil,
     projectName: projectName.value,
     utmZone: utmZone.value,
     autoZoom
@@ -384,6 +501,18 @@ async function onCadViewerReady() {
     },
     onCota: () => {
       handlePickSpotElevation();
+    },
+    onEje: () => {
+      handleToggleEje();
+    },
+    onPerfil: () => {
+      handleOpenPerfil();
+    },
+    onVolumen: () => {
+      handleOpenVolumen();
+    },
+    onProyectos: () => {
+      projectsModalOpen.value = true;
     }
   });
 
@@ -410,7 +539,7 @@ async function onCadViewerReady() {
   }
 
   refreshCadLayers();
-  notify('CAD Pro listo · Comandos: IMPORTPTS, PTGROUP, TOPODEMO, RUMBOS, CUADRO, LOTE, TIN, CURVAS, COTA.', 5200);
+  notify('CAD Pro listo · Comandos: IMPORTPTS, PTGROUP, TOPODEMO, RUMBOS, CUADRO, LOTE, TIN, CURVAS, EJE, PERFIL, VOLUMEN.', 5500);
 }
 
 function loadSharedBridgePayload(payload: Awaited<ReturnType<typeof decodeProjectFromHash>>) {
@@ -505,6 +634,11 @@ async function handleNewDrawing() {
     cadastral.tableTarget = 'main';
     surface.value = null;
     spotElevations.value = [];
+    alignment.value = null;
+    civil.showProfileInCad = false;
+    civil.showVolumeMap = false;
+    civil.designStartZ = null;
+    civil.designEndZ = null;
     refreshCadLayers();
     notify('📄 Nuevo plano creado.');
   } catch (err) {
@@ -526,8 +660,13 @@ function handleLoadDemo() {
   cadastral.tableTarget = 'main';
   surface.value = null;
   spotElevations.value = [];
+  alignment.value = null;
+  civil.showProfileInCad = false;
+  civil.showVolumeMap = false;
+  civil.designStartZ = null;
+  civil.designEndZ = null;
   syncToCad(true);
-  notify('🗺️ Demo UTM 17N Chiriquí cargada (36 puntos + lindero). Prueba Rumbos, Cuadro, Loteo o TIN/Curvas.');
+  notify('🗺️ Demo UTM 17N Chiriquí cargada (36 pts + lindero + 5 pts EJE). Prueba Rumbos, TIN, Eje, Perfil o Volúmenes.');
 }
 
 // ==================== PHASE 3: TIN SURFACE & CONTOURS HANDLERS ====================
@@ -585,6 +724,9 @@ function handleBuildSurface(autoSuggestInterval = false) {
   }
 
   surface.value = res.surface;
+  if (autoSuggestInterval) {
+    civil.padDesignZ = Number(res.surface.stats.meanZ.toFixed(2));
+  }
   focusToolspaceTab('surface');
   syncToCad(false);
   notify(
@@ -682,6 +824,257 @@ function handleClearSpotElevations() {
   spotElevations.value = [];
   syncToCad(false);
   notify('🗑️ Cotas interpoladas eliminadas.');
+}
+
+// ==================== PHASE 4: ALIGNMENT, PROFILE, VOLUMES & PROJECTS ====================
+
+function handleBuildAlignment(silentError = false): boolean {
+  const src = civil.alignmentSource;
+  let verts: CadastralVertex[] = [];
+  let sourceLabel = 'Eje';
+
+  if (src === 'cad-polyline') {
+    const picked = surveyCad.getSelectedPolyline();
+    if (picked.polyline && picked.polyline.vertices.length >= 2) {
+      verts = picked.polyline.vertices;
+      sourceLabel = `Polilínea CAD (${picked.polyline.layer})`;
+    }
+  } else if (src === 'auto-eje') {
+    const ejePts = points.value.filter((p) => p.desc.toUpperCase().startsWith('EJE'));
+    if (ejePts.length >= 2) {
+      verts = ejePts.map((p) => ({ id: p.idLabel, e: p.e, n: p.n, z: p.z, desc: p.desc }));
+      sourceLabel = `Puntos EJE (${ejePts.length})`;
+    } else if (boundary.value && boundary.value.points.length >= 2) {
+      verts = boundary.value.points.map((p, i) => ({
+        id: p.id || String(i + 1),
+        e: p.e,
+        n: p.n,
+        z: p.z
+      }));
+      sourceLabel = 'Lindero Activo';
+    }
+  } else {
+    const grp = groups.value.find((g) => g.id === src);
+    const matching = evalResult.value.assignments
+      .filter((a) => a.matchedGroupIds.includes(src))
+      .map((a) => a.point);
+    verts = matching.map((p) => ({ id: p.idLabel, e: p.e, n: p.n, z: p.z, desc: p.desc }));
+    sourceLabel = grp ? grp.name : 'Grupo';
+  }
+
+  if (verts.length < 2) {
+    if (!silentError) {
+      notify('⚠️ Se necesitan al menos 2 puntos EJE (o una polilínea CAD) para generar el alineamiento.');
+    }
+    return false;
+  }
+
+  const res = buildAlignment({
+    rawVertices: verts,
+    name: `EJE_${projectName.value}`,
+    sourceLabel,
+    startStation: civil.startStation,
+    stationInterval: civil.stationInterval
+  });
+  if (!res.ok) {
+    if (!silentError) notify(`⚠️ ${res.error}`);
+    return false;
+  }
+
+  alignment.value = res.alignment;
+  civil.showAlignment = true;
+  civil.showStations = true;
+  focusToolspaceTab('civil');
+  syncToCad(false);
+  notify(
+    `🛣️ Alineamiento generado (${res.alignment.totalLength.toFixed(2)} m · ${res.alignment.ticks.length} estaciones cada ${res.alignment.stationInterval} m).`,
+    4500
+  );
+  return true;
+}
+
+function handleToggleEje() {
+  if (!alignment.value) {
+    handleBuildAlignment();
+    return;
+  }
+  civil.showAlignment = !civil.showAlignment;
+  focusToolspaceTab('civil');
+  syncToCad(false);
+  notify(civil.showAlignment ? '🛣️ Alineamiento visible (TOPO_EJE).' : '🛣️ Alineamiento ocultado.');
+}
+
+function handleClearAlignment() {
+  alignment.value = null;
+  civil.showProfileInCad = false;
+  civil.designStartZ = null;
+  civil.designEndZ = null;
+  syncToCad(false);
+  notify('🗑️ Alineamiento eliminado.');
+}
+
+function handleOpenPerfil() {
+  if (!alignment.value) {
+    const ok = handleBuildAlignment();
+    if (!ok) return;
+  }
+  // Auto-generate TIN if points exist so Terrain Natural (TN) profile is rich!
+  if (!surface.value && points.value.length >= 3) {
+    handleBuildSurface(true);
+  }
+  focusToolspaceTab('civil');
+  profileModalOpen.value = true;
+}
+
+function handleInsertProfileInCad() {
+  civil.showProfileInCad = true;
+  syncToCad(false);
+  surveyCad.zoomExtents();
+  notify('📈 Perfil Longitudinal insertado en el plano CAD (capas TOPO_PERFIL / TN / RAS).');
+}
+
+function handleExportProfileCsv() {
+  if (!profile.value) return;
+  const csv = buildProfileCsv(profile.value);
+  const safe = projectName.value.replace(/[^A-Za-z0-9_-]+/g, '_') || 'Perfil';
+  downloadTextFile(`${safe}_Perfil_Longitudinal.csv`, csv, 'text/csv');
+  notify('📄 Perfil Longitudinal exportado a CSV (Excel).');
+}
+
+function handleOpenVolumen() {
+  if (!surface.value) {
+    const ok = handleBuildSurface(true);
+    if (!ok) return;
+  }
+  focusToolspaceTab('civil');
+  civil.showVolumeMap = !civil.showVolumeMap;
+  syncToCad(false);
+  if (volumeResult.value) {
+    notify(
+      `📦 Volúmenes (Z=${civil.padDesignZ.toFixed(2)}m): Corte ${volumeResult.value.cutM3.toFixed(1)} m³ · Relleno ${volumeResult.value.fillM3.toFixed(1)} m³.`,
+      4800
+    );
+  }
+}
+
+function handleApplyBalanceZ() {
+  if (!volumeResult.value || volumeResult.value.balanceZ === null) return;
+  civil.padDesignZ = Number(volumeResult.value.balanceZ.toFixed(3));
+  syncToCad(false);
+  notify(`⚖️ Cota de Balance aplicada: Z = ${civil.padDesignZ.toFixed(3)} m (Corte ≈ Relleno).`);
+}
+
+function handleUpdateCivil(patch: Partial<CivilState>) {
+  const needsAlignRebuild =
+    patch.alignmentSource !== undefined ||
+    patch.startStation !== undefined ||
+    patch.stationInterval !== undefined;
+  Object.assign(civil, patch);
+  if (alignment.value && needsAlignRebuild) {
+    handleBuildAlignment(true);
+  } else {
+    syncToCad(false);
+  }
+}
+
+function buildCurrentProjectRecord(name: string): SavedProjectRecord {
+  const cleanName = name.trim() || projectName.value || 'Proyecto_CAD';
+  const existing = localProjects.value.find(
+    (p) => p.name.toLowerCase() === cleanName.toLowerCase()
+  );
+  return {
+    id: existing?.id || `proj-${Date.now().toString(36)}`,
+    name: cleanName,
+    updatedAt: new Date().toISOString(),
+    utmZone: utmZone.value,
+    pointCount: points.value.length,
+    storage: 'local',
+    snapshot: {
+      version: 4,
+      projectName: cleanName,
+      utmZone: utmZone.value,
+      points: points.value,
+      groups: groups.value,
+      boundary: boundary.value,
+      display: { ...display },
+      cadastral: {
+        showBearings: cadastral.showBearings,
+        showAreaLabel: cadastral.showAreaLabel,
+        showTable: cadastral.showTable,
+        showLots: false,
+        showLotBearings: cadastral.showLotBearings,
+        secDecimals: cadastral.secDecimals,
+        showAzimuthInTable: cadastral.showAzimuthInTable,
+        tableAnchor: cadastral.tableAnchor,
+        tableTarget: 'main'
+      },
+      surfaceSettings: { ...surfaceSettings },
+      civil: { ...civil },
+      hasSurface: Boolean(surface.value),
+      hasAlignment: Boolean(alignment.value)
+    }
+  };
+}
+
+function handleSaveLocalProject(name: string) {
+  projectName.value = name;
+  const rec = buildCurrentProjectRecord(name);
+  localProjects.value = saveLocalProject(rec);
+  notify(`💾 Proyecto "${rec.name}" guardado localmente (${rec.pointCount} puntos).`);
+}
+
+function handleDeleteLocalProject(id: string) {
+  localProjects.value = deleteLocalProject(id);
+  notify('🗑️ Proyecto local eliminado.');
+}
+
+function handleLoadSavedProject(rec: SavedProjectRecord) {
+  const s = rec.snapshot;
+  if (!s) return;
+  projectName.value = s.projectName || rec.name;
+  activeFileName.value = `${projectName.value} (${rec.storage === 'cloud' ? 'Nube' : 'Local'})`;
+  utmZone.value = s.utmZone === 18 ? 18 : 17;
+  points.value = s.points || [];
+  groups.value = s.groups?.length ? s.groups : [createDefaultAllGroup()];
+  boundary.value = s.boundary || null;
+  if (s.display) Object.assign(display, s.display);
+  if (s.cadastral) Object.assign(cadastral, s.cadastral, { lotDivision: null });
+  if (s.surfaceSettings) Object.assign(surfaceSettings, s.surfaceSettings);
+  if (s.civil) Object.assign(civil, s.civil);
+
+  surface.value = null;
+  alignment.value = null;
+  spotElevations.value = [];
+
+  if (s.hasSurface && points.value.length >= 3) {
+    handleBuildSurface(false);
+  }
+  if (s.hasAlignment) {
+    handleBuildAlignment(true);
+  }
+  syncToCad(true);
+  notify(`📂 Proyecto "${projectName.value}" restaurado (${points.value.length} puntos).`);
+}
+
+function handleExportProjectJson(name: string) {
+  const rec = buildCurrentProjectRecord(name);
+  const safe = rec.name.replace(/[^A-Za-z0-9_-]+/g, '_') || 'Proyecto_CAD';
+  downloadTextFile(`${safe}.cadpro.json`, JSON.stringify(rec, null, 2), 'application/json');
+  notify(`⬇️ Archivo "${safe}.cadpro.json" exportado.`);
+}
+
+async function handleImportProjectJson(file: File) {
+  try {
+    const txt = await file.text();
+    const parsed = JSON.parse(txt) as SavedProjectRecord;
+    if (!parsed || !parsed.snapshot) {
+      notify('⚠️ El archivo JSON no es un proyecto válido de CAD Pro.');
+      return;
+    }
+    handleLoadSavedProject(parsed);
+  } catch {
+    notify('❌ No se pudo leer el archivo .cadpro.json.');
+  }
 }
 
 // ==================== PHASE 2: CATASTRO ANATI HANDLERS ====================
@@ -1234,11 +1627,15 @@ function handleToggleCadLayer(name: string, isOn: boolean) {
   if (name === 'TOPO_TIN') surfaceSettings.showTin = isOn;
   if (name === 'TOPO_CURVAS_MENOR' || name === 'TOPO_CURVAS_MAYOR') surfaceSettings.showContours = isOn;
   if (name === 'TOPO_CURVAS_LBL') surfaceSettings.showContourLabels = isOn;
+  if (name === 'TOPO_EJE') civil.showAlignment = isOn;
+  if (name === 'TOPO_EJE_EST') civil.showStations = isOn;
+  if (name === 'TOPO_PERFIL') civil.showProfileInCad = isOn;
+  if (name === 'TOPO_VOL_CORTE' || name === 'TOPO_VOL_RELLENO') civil.showVolumeMap = isOn;
   refreshCadLayers();
 }
 
 function handleExportDxf() {
-  if (points.value.length === 0 && !boundary.value && !surface.value) {
+  if (points.value.length === 0 && !boundary.value && !surface.value && !alignment.value) {
     notify('⚠️ Carga puntos COGO o la Demo UTM primero para exportar DXF.');
     return;
   }
@@ -1252,6 +1649,10 @@ function handleExportDxf() {
     surface: surface.value,
     surfaceSettings,
     spotElevations: spotElevations.value,
+    alignment: alignment.value,
+    profile: profile.value,
+    volumeResult: volumeResult.value,
+    civil,
     projectName: projectName.value,
     utmZone: utmZone.value,
     onlyVisible: true
@@ -1267,6 +1668,8 @@ function handleExportDxf() {
   if (cadastral.showLots && cadastral.lotDivision) extras.push(`${cadastral.lotDivision.lots.length} Lotes`);
   if (surface.value && surfaceSettings.showTin) extras.push(`${surface.value.stats.triangleCount} 3DFACE TIN`);
   if (surface.value && surfaceSettings.showContours) extras.push(`${surface.value.contours.length} Curvas 3D`);
+  if (alignment.value && civil.showAlignment) extras.push('Eje');
+  if (alignment.value && civil.showProfileInCad) extras.push('Perfil');
   const extraStr = extras.length > 0 ? ` + ${extras.join(', ')}` : '';
   notify(`💾 DXF AC1015 exportado (${evalResult.value.visibleCount} pts${extraStr}).`);
 }

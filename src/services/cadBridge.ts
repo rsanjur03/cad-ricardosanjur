@@ -25,18 +25,22 @@ import {
 } from '@mlightcad/data-model';
 import { AcDbLibreDwgConverter } from '@mlightcad/libredwg-converter';
 import type {
+  AlignmentModel,
   BoundaryLink,
   CadLayerRow,
   CadPolylineInfo,
   CadastralState,
   CadastralVertex,
+  CivilState,
   CogoPoint,
+  LongitudinalProfile,
   PointGroup,
   PolygonMetrics,
   SpotElevationMarker,
   SurfaceModel,
   SurfaceSettings,
-  SurveyDisplayOptions
+  SurveyDisplayOptions,
+  VolumeResult
 } from '@/types/survey';
 import { evaluatePointAssignments } from '@/services/pointGroupEngine';
 import { analyzePolygon, formatAnatiArea, formatNumber } from '@/services/cadastralEngine';
@@ -79,6 +83,10 @@ export interface SurveyCommandHandlers {
   onTin: () => void;
   onCurvas: () => void;
   onCota: () => void;
+  onEje: () => void;
+  onPerfil: () => void;
+  onVolumen: () => void;
+  onProyectos: () => void;
 }
 
 class ActionSurveyCommand extends AcEdCommand {
@@ -116,7 +124,12 @@ export function registerSurveyCommands(handlers: SurveyCommandHandlers): void {
       // Phase 3 — Superficies TIN y Curvas de Nivel
       ['TIN', 'TIN', ['SUPERFICIE', 'SURF', 'DELAUNAY'], handlers.onTin],
       ['CURVAS', 'CURVAS', ['CN', 'CONTOURS', 'NIVEL'], handlers.onCurvas],
-      ['COTA', 'COTA', ['SPOT', 'ELEV'], handlers.onCota]
+      ['COTA', 'COTA', ['SPOT', 'ELEV'], handlers.onCota],
+      // Phase 4 — Alineamientos, Perfiles, Volúmenes y Proyectos
+      ['EJE', 'EJE', ['ALINEAMIENTO', 'ALIGN', 'ABSCISAS'], handlers.onEje],
+      ['PERFIL', 'PERFIL', ['PROFILE', 'RASANTE'], handlers.onPerfil],
+      ['VOLUMEN', 'VOLUMEN', ['VOL', 'TERRACERIA', 'CUBICACION'], handlers.onVolumen],
+      ['PROYECTOS', 'PROYECTOS', ['GUARDAR', 'NUBE', 'CLOUD'], handlers.onProyectos]
     ];
 
     for (const [gName, lName, aliases, fn] of defs) {
@@ -308,6 +321,10 @@ class SurveyCadSyncController {
     surface?: SurfaceModel | null;
     surfaceSettings?: SurfaceSettings;
     spotElevations?: SpotElevationMarker[];
+    alignment?: AlignmentModel | null;
+    profile?: LongitudinalProfile | null;
+    volumeResult?: VolumeResult | null;
+    civil?: CivilState;
     projectName?: string;
     utmZone?: 17 | 18;
     autoZoom?: boolean;
@@ -326,6 +343,10 @@ class SurveyCadSyncController {
       surface = null,
       surfaceSettings,
       spotElevations = [],
+      alignment = null,
+      profile = null,
+      volumeResult = null,
+      civil,
       projectName = 'POLIGONO',
       utmZone = 17,
       autoZoom = false
@@ -336,7 +357,8 @@ class SurveyCadSyncController {
     const hasBoundary = Boolean(boundary && boundary.points.length >= 2);
     const hasLots = Boolean(cadastral?.lotDivision && cadastral.lotDivision.lots.length > 0);
     const hasSurface = Boolean(surface && surface.triangles.length > 0);
-    if (points.length === 0 && !hasBoundary && !hasLots && !hasSurface) {
+    const hasAlignment = Boolean(alignment && alignment.vertices.length >= 2);
+    if (points.length === 0 && !hasBoundary && !hasLots && !hasSurface && !hasAlignment) {
       return;
     }
 
@@ -461,6 +483,88 @@ class SurveyCadSyncController {
           );
         }
       }
+
+      // 0d. Phase 4: Cut/Fill Earthworks Map overlay on TIN triangles
+      if (civil?.showVolumeMap && volumeResult?.mode === 'pad' && volumeResult.triangleStates) {
+        this.ensureLayer('TOPO_VOL_CORTE', '#ef4444', true);
+        this.ensureLayer('TOPO_VOL_RELLENO', '#22c55e', true);
+        for (let i = 0; i < surface.triangles.length; i++) {
+          const state = volumeResult.triangleStates[i];
+          if (!state) continue;
+          const tri = surface.triangles[i];
+          const va = surface.vertices[tri.a];
+          const vb = surface.vertices[tri.b];
+          const vc = surface.vertices[tri.c];
+          const p = new AcDbPolyline();
+          p.addVertexAt(0, new AcGePoint2d(va.e, va.n));
+          p.addVertexAt(1, new AcGePoint2d(vb.e, vb.n));
+          p.addVertexAt(2, new AcGePoint2d(vc.e, vc.n));
+          p.closed = true;
+          p.layer = state === 'cut' ? 'TOPO_VOL_CORTE' : 'TOPO_VOL_RELLENO';
+          batch.push(p);
+        }
+      }
+    }
+
+    // 0e. Phase 4: Horizontal Alignment & Stationing (TOPO_EJE / TOPO_EJE_EST)
+    if (alignment && civil?.showAlignment && alignment.vertices.length >= 2) {
+      this.ensureLayer('TOPO_EJE', '#ef4444', true);
+      const ejePoly = new AcDbPolyline();
+      alignment.vertices.forEach((v, idx) => {
+        ejePoly.addVertexAt(idx, new AcGePoint2d(v.e, v.n));
+      });
+      ejePoly.closed = false;
+      ejePoly.layer = 'TOPO_EJE';
+      batch.push(ejePoly);
+
+      if (civil.showStations) {
+        this.ensureLayer('TOPO_EJE_EST', '#fca5a5', true);
+        const tickHalf = baseScale * 1.1;
+        const estTh = baseScale * 0.68;
+        for (const tk of alignment.ticks) {
+          const h = tk.isMajor || tk.isPi ? tickHalf * 1.35 : tickHalf;
+          const tickLine = new AcDbLine(
+            new AcGePoint3d(tk.e - tk.nx * h, tk.n - tk.ny * h, 0),
+            new AcGePoint3d(tk.e + tk.nx * h, tk.n + tk.ny * h, 0)
+          );
+          tickLine.layer = 'TOPO_EJE_EST';
+          batch.push(tickLine);
+
+          const lx = tk.e + tk.nx * (h + estTh * 1.6);
+          const ly = tk.n + tk.ny * (h + estTh * 1.6);
+          batch.push(
+            createAlignedText({
+              text: tk.label,
+              x: lx,
+              y: ly,
+              height: tk.isMajor || tk.isPi ? estTh * 1.08 : estTh * 0.92,
+              layer: 'TOPO_EJE_EST',
+              rotationRad: tk.rotationRad,
+              hMode: AcDbTextHorizontalMode.CENTER,
+              vMode: AcDbTextVerticalMode.MIDDLE
+            })
+          );
+        }
+      }
+    }
+
+    // 0f. Phase 4: Vector Longitudinal Profile in Model Space (TOPO_PERFIL)
+    if (alignment && profile && civil?.showProfileInCad && profile.samples.length >= 2) {
+      this.ensureLayer('TOPO_PERFIL', '#38bdf8', true);
+      this.ensureLayer('TOPO_PERFIL_TN', '#22c55e', true);
+      this.ensureLayer('TOPO_PERFIL_RAS', '#f472b6', true);
+
+      const anchorE = Number.isFinite(minX) ? minX : alignment.bounds.minE;
+      const anchorN = (Number.isFinite(minY) ? minY : alignment.bounds.minN) - Math.max(span * 0.45, 35);
+      const profEntities = buildCadLongitudinalProfileEntities({
+        alignment,
+        profile,
+        anchorE,
+        anchorN,
+        exaggeration: civil.profileExaggeration || 5,
+        textHeight: baseScale * 0.64
+      });
+      batch.push(...profEntities);
     }
 
     // 1. COGO Points
@@ -1205,6 +1309,123 @@ function buildCadAnatiTableEntities(params: {
       vMode: AcDbTextVerticalMode.MIDDLE
     })
   );
+
+  return ents;
+}
+
+/**
+ * Generates a vector Civil 3D-style Longitudinal Profile grid (axes, vertical exaggeration,
+ * TN terrain polyline, Design Grade rasante line, and station labels) in Model Space.
+ */
+function buildCadLongitudinalProfileEntities(params: {
+  alignment: AlignmentModel;
+  profile: LongitudinalProfile;
+  anchorE: number;
+  anchorN: number;
+  exaggeration: number;
+  textHeight: number;
+}): AcDbEntity[] {
+  const { alignment, profile, anchorE, anchorN, exaggeration, textHeight: th } = params;
+  const ents: AcDbEntity[] = [];
+  const exag = Math.max(1, exaggeration);
+
+  const zMinGrid = Math.floor(profile.minZ - 1);
+  const zMaxGrid = Math.ceil(profile.maxZ + 1);
+  const zSpan = Math.max(2, zMaxGrid - zMinGrid);
+  const len = Math.max(10, alignment.totalLength);
+  const chartH = zSpan * exag;
+
+  const x0 = anchorE;
+  const y0 = anchorN;
+  const x1 = x0 + len;
+  const y1 = y0 + chartH;
+
+  const addGridLine = (ax: number, ay: number, bx: number, by: number) => {
+    const l = new AcDbLine(new AcGePoint3d(ax, ay, 0), new AcGePoint3d(bx, by, 0));
+    l.layer = 'TOPO_PERFIL';
+    ents.push(l);
+  };
+
+  // Frame
+  const frame = new AcDbPolyline();
+  frame.addVertexAt(0, new AcGePoint2d(x0, y0));
+  frame.addVertexAt(1, new AcGePoint2d(x1, y0));
+  frame.addVertexAt(2, new AcGePoint2d(x1, y1));
+  frame.addVertexAt(3, new AcGePoint2d(x0, y1));
+  frame.closed = true;
+  frame.layer = 'TOPO_PERFIL';
+  ents.push(frame);
+
+  // Title banner
+  ents.push(
+    createAlignedText({
+      text: `PERFIL LONGITUDINAL - ${alignment.name.toUpperCase()} (V:H = ${exag}:1 | RASANTE ${profile.designGradePct.toFixed(2)}%)`,
+      x: (x0 + x1) / 2,
+      y: y1 + th * 2.2,
+      height: th * 1.15,
+      layer: 'TOPO_PERFIL',
+      hMode: AcDbTextHorizontalMode.CENTER,
+      vMode: AcDbTextVerticalMode.MIDDLE
+    })
+  );
+
+  // Horizontal elevation gridlines
+  const zStep = zSpan <= 6 ? 1 : zSpan <= 16 ? 2 : 5;
+  for (let z = zMinGrid; z <= zMaxGrid; z += zStep) {
+    const y = y0 + (z - zMinGrid) * exag;
+    addGridLine(x0, y, x1, y);
+    ents.push(
+      createAlignedText({
+        text: `${z.toFixed(1)}`,
+        x: x0 - th * 1.2,
+        y,
+        height: th * 0.82,
+        layer: 'TOPO_PERFIL',
+        hMode: AcDbTextHorizontalMode.RIGHT,
+        vMode: AcDbTextVerticalMode.MIDDLE
+      })
+    );
+  }
+
+  // Vertical station gridlines + labels
+  for (const tk of alignment.ticks) {
+    const x = x0 + (tk.station - alignment.startStation);
+    addGridLine(x, y0, x, y1);
+    ents.push(
+      createAlignedText({
+        text: tk.label,
+        x,
+        y: y0 - th * 1.8,
+        height: th * 0.78,
+        layer: 'TOPO_PERFIL',
+        hMode: AcDbTextHorizontalMode.CENTER,
+        vMode: AcDbTextVerticalMode.MIDDLE
+      })
+    );
+  }
+
+  // Terrain Natural (TN) polyline
+  const tnPoly = new AcDbPolyline();
+  let tnIdx = 0;
+  for (const s of profile.samples) {
+    if (s.terrainZ === null) continue;
+    const x = x0 + (s.station - alignment.startStation);
+    const y = y0 + (s.terrainZ - zMinGrid) * exag;
+    tnPoly.addVertexAt(tnIdx++, new AcGePoint2d(x, y));
+  }
+  if (tnIdx >= 2) {
+    tnPoly.closed = false;
+    tnPoly.layer = 'TOPO_PERFIL_TN';
+    ents.push(tnPoly);
+  }
+
+  // Design Grade (Rasante) line
+  const rasLine = new AcDbLine(
+    new AcGePoint3d(x0, y0 + (profile.startDesignZ - zMinGrid) * exag, 0),
+    new AcGePoint3d(x1, y0 + (profile.endDesignZ - zMinGrid) * exag, 0)
+  );
+  rasLine.layer = 'TOPO_PERFIL_RAS';
+  ents.push(rasLine);
 
   return ents;
 }

@@ -1,7 +1,7 @@
 <template>
   <header class="civil-ribbon">
     <div class="ribbon-brand">
-      <div class="brand-logo" title="Ricardo Sanjur · CAD Pro Topografía">RS</div>
+      <div class="brand-logo" title="Ricardo Sanjur · CAD Pro Topografía (cad.ricardosanjur.com)">RS</div>
       <div class="brand-text">
         <span class="brand-title">CAD PRO</span>
         <span class="brand-sub">cad.ricardosanjur.com</span>
@@ -10,16 +10,19 @@
 
     <div class="ribbon-divider" />
 
-    <!-- Archivo CAD -->
+    <!-- Archivo CAD & Proyectos -->
     <div class="ribbon-group">
       <div class="ribbon-buttons">
         <button class="rbtn rbtn-accent" @click="triggerCadOpen" title="Abrir archivo .DWG o .DXF">
           <span class="rbtn-ic">📂</span>
-          <span>DWG/DXF</span>
+          <span>DWG</span>
+        </button>
+        <button class="rbtn" @click="$emit('open-projects')" title="Proyectos locales, .cadpro.json y Nube VPS Contabo (Comando: PROYECTOS)">
+          <span class="rbtn-ic">☁️</span>
+          <span>Proy</span>
         </button>
         <button class="rbtn" @click="$emit('new-drawing')" title="Crear nuevo plano en blanco">
           <span class="rbtn-ic">📄</span>
-          <span>Nuevo</span>
         </button>
       </div>
       <span class="ribbon-group-label">Archivo</span>
@@ -27,7 +30,7 @@
 
     <div class="ribbon-divider" />
 
-    <!-- Puntos COGO y Grupos (Civil 3D) -->
+    <!-- Puntos COGO y Grupos -->
     <div class="ribbon-group">
       <div class="ribbon-buttons">
         <button class="rbtn rbtn-primary" @click="$emit('open-import')" title="Importar CSV/TXT (Comando: IMPORTPTS)">
@@ -36,11 +39,11 @@
         </button>
         <button class="rbtn" @click="$emit('new-group')" title="Crear Grupo de Puntos filtrable (Comando: PTGROUP)">
           <span class="rbtn-ic">🗂️</span>
-          <span>Grupo+</span>
+          <span>Grp+</span>
         </button>
         <button class="rbtn" @click="$emit('load-demo')" title="Cargar levantamiento UTM 17N Chiriquí (Comando: TOPODEMO)">
           <span class="rbtn-ic">🗺️</span>
-          <span>Demo UTM</span>
+          <span>Demo</span>
         </button>
       </div>
       <span class="ribbon-group-label">COGO</span>
@@ -111,7 +114,43 @@
 
     <div class="ribbon-divider" />
 
-    <!-- Etiquetas y Vista -->
+    <!-- Fase 4: Vialidad (Alineamiento, Perfil Longitudinal, Volúmenes) -->
+    <div class="ribbon-group">
+      <div class="ribbon-buttons">
+        <button
+          class="rbtn"
+          :class="{ active: hasAlignment && civil.showAlignment }"
+          @click="$emit('toggle-eje')"
+          title="Generar/alternar Alineamiento Horizontal con abscisado 0+000 (Comando: EJE)"
+        >
+          <span class="rbtn-ic">🛣️</span>
+          <span>Eje</span>
+        </button>
+        <button
+          class="rbtn"
+          :class="{ active: civil.showProfileInCad }"
+          @click="$emit('open-perfil')"
+          title="Abrir Perfil Longitudinal TN vs Rasante (Comando: PERFIL)"
+        >
+          <span class="rbtn-ic">📈</span>
+          <span>Perfil</span>
+        </button>
+        <button
+          class="rbtn"
+          :class="{ active: civil.showVolumeMap }"
+          @click="$emit('open-volumen')"
+          title="Volúmenes Corte/Relleno y Cota de Balance (Comando: VOLUMEN)"
+        >
+          <span class="rbtn-ic">📦</span>
+          <span>Vol</span>
+        </button>
+      </div>
+      <span class="ribbon-group-label">Vial · Vol</span>
+    </div>
+
+    <div class="ribbon-divider" />
+
+    <!-- Vista -->
     <div class="ribbon-group">
       <div class="ribbon-buttons">
         <button
@@ -121,7 +160,6 @@
           title="Mostrar u ocultar panel lateral Toolspace"
         >
           <span class="rbtn-ic">◧</span>
-          <span>Panel</span>
         </button>
         <button
           class="rbtn"
@@ -129,16 +167,13 @@
           @click="$emit('cycle-labels')"
           title="Alternar etiquetas de puntos (#, Z, Desc)"
         >
-          <span class="rbtn-ic">🏷️</span>
           <span>{{ labelModeText }}</span>
         </button>
         <button class="rbtn" @click="$emit('zoom-points')" title="Acercar a puntos COGO (Comando: ZOOMPTS)">
           <span class="rbtn-ic">🎯</span>
-          <span>Zoom</span>
         </button>
         <button class="rbtn" @click="$emit('zoom-extents')" title="Zoom Extents a todo el plano">
           <span class="rbtn-ic">⛶</span>
-          <span>Ext</span>
         </button>
       </div>
       <span class="ribbon-group-label">Vista</span>
@@ -146,10 +181,10 @@
 
     <div class="ribbon-divider" />
 
-    <!-- Exportar y Puente ANATI -->
+    <!-- Salida y Puente ANATI -->
     <div class="ribbon-group">
       <div class="ribbon-buttons">
-        <button class="rbtn rbtn-success" @click="$emit('export-dxf')" title="Exportar puntos, rumbos, cuadro, lotes, TIN 3DFACE y curvas 3D a DXF AC1015 (Comando: EXPORTDXF)">
+        <button class="rbtn rbtn-success" @click="$emit('export-dxf')" title="Exportar puntos, ANATI, TIN 3DFACE, curvas 3D, eje y perfil a DXF AC1015 (Comando: EXPORTDXF)">
           <span class="rbtn-ic">💾</span>
           <span>DXF</span>
         </button>
@@ -170,7 +205,7 @@
         @click="$emit('toggle-utm-zone')"
         title="Cambiar Zona UTM de Panamá (17N / 18N)"
       >
-        UTM {{ utmZone }}N
+        {{ utmZone }}N
       </button>
       <div
         class="pts-pill"
@@ -193,7 +228,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import type { CadastralState, SurfaceSettings, SurveyDisplayOptions } from '@/types/survey';
+import type { CadastralState, CivilState, SurfaceSettings, SurveyDisplayOptions } from '@/types/survey';
 
 const props = defineProps<{
   toolspaceOpen: boolean;
@@ -201,6 +236,8 @@ const props = defineProps<{
   cadastral: CadastralState;
   hasSurface: boolean;
   surfaceSettings: SurfaceSettings;
+  hasAlignment: boolean;
+  civil: CivilState;
   utmZone: 17 | 18;
   visibleCount: number;
   totalCount: number;
@@ -209,6 +246,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'open-cad-file', file: File): void;
+  (e: 'open-projects'): void;
   (e: 'new-drawing'): void;
   (e: 'open-import'): void;
   (e: 'new-group'): void;
@@ -218,6 +256,9 @@ const emit = defineEmits<{
   (e: 'open-loteo'): void;
   (e: 'toggle-tin'): void;
   (e: 'toggle-curvas'): void;
+  (e: 'toggle-eje'): void;
+  (e: 'open-perfil'): void;
+  (e: 'open-volumen'): void;
   (e: 'toggle-toolspace'): void;
   (e: 'cycle-labels'): void;
   (e: 'zoom-points'): void;

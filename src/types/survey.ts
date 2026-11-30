@@ -243,3 +243,134 @@ export interface SurfaceSettings {
   maxEdgeLength: number;
   clipToBoundary: boolean;
 }
+
+/* ================= PHASE 4: ALIGNMENTS, PROFILES, VOLUMES & PROJECTS ================= */
+
+export interface AlignmentVertex {
+  id: string;
+  e: number;
+  n: number;
+  z?: number;
+  station: number;
+}
+
+export interface AlignmentStationTick {
+  station: number;
+  label: string;
+  e: number;
+  n: number;
+  /** Unit tangent along alignment */
+  tx: number;
+  ty: number;
+  /** Unit right normal perpendicular to alignment */
+  nx: number;
+  ny: number;
+  rotationRad: number;
+  rotationDeg: number;
+  isMajor: boolean;
+  isPi: boolean;
+}
+
+export interface AlignmentModel {
+  name: string;
+  sourceLabel: string;
+  startStation: number;
+  stationInterval: number;
+  totalLength: number;
+  vertices: AlignmentVertex[];
+  ticks: AlignmentStationTick[];
+  bounds: { minE: number; minN: number; maxE: number; maxN: number };
+}
+
+export interface ProfileSamplePoint {
+  station: number;
+  stationLabel: string;
+  e: number;
+  n: number;
+  terrainZ: number | null;
+  designZ: number;
+  cutFill: number | null; // positive = fill (relleno), negative = cut (corte)
+  slopePct: number | null;
+}
+
+export interface LongitudinalProfile {
+  alignmentName: string;
+  samples: ProfileSamplePoint[];
+  minZ: number;
+  maxZ: number;
+  startDesignZ: number;
+  endDesignZ: number;
+  designGradePct: number;
+  maxCut: number;
+  maxFill: number;
+}
+
+export type VolumeMode = 'pad' | 'corridor';
+
+export interface VolumeResult {
+  mode: VolumeMode;
+  cutM3: number;
+  fillM3: number;
+  netM3: number; // fill - cut (or cut - fill clearly labeled)
+  cutAreaM2: number;
+  fillAreaM2: number;
+  totalAreaM2: number;
+  designZ: number;
+  balanceZ: number | null;
+  /** Per-triangle classification for CAD cut/fill shading */
+  triangleStates?: Array<'cut' | 'fill' | 'mixed'>;
+  /** Corridor station-by-station cross-section summary */
+  corridorSections?: Array<{
+    station: number;
+    stationLabel: string;
+    terrainZ: number;
+    designZ: number;
+    cutAreaM2: number;
+    fillAreaM2: number;
+    cumCutM3: number;
+    cumFillM3: number;
+  }>;
+}
+
+export interface CivilState {
+  alignmentSource: 'auto-eje' | 'cad-polyline' | string;
+  startStation: number;
+  stationInterval: number;
+  showAlignment: boolean;
+  showStations: boolean;
+  showProfileInCad: boolean;
+  profileExaggeration: number;
+  designStartZ: number | null;
+  designEndZ: number | null;
+  volumeMode: VolumeMode;
+  padDesignZ: number;
+  padSlopePct: number;
+  padSlopeAzimuth: number;
+  corridorWidth: number;
+  cutSlopeH: number; // e.g. 1.0 means 1H:1V
+  fillSlopeH: number; // e.g. 1.5 means 1.5H:1V
+  showVolumeMap: boolean;
+}
+
+export interface SavedProjectRecord {
+  id: string;
+  name: string;
+  updatedAt: string;
+  utmZone: 17 | 18;
+  pointCount: number;
+  storage: 'local' | 'cloud';
+  snapshot: {
+    version: number;
+    projectName: string;
+    utmZone: 17 | 18;
+    points: CogoPoint[];
+    groups: PointGroup[];
+    boundary: BoundaryLink | null;
+    display: SurveyDisplayOptions;
+    cadastral: Omit<CadastralState, 'lotDivision'>;
+    surfaceSettings: SurfaceSettings;
+    civil: CivilState;
+    hasSurface: boolean;
+    hasAlignment: boolean;
+  };
+}
